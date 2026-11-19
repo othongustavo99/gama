@@ -21,6 +21,9 @@ from ..core.image_gen import (
     generate_image,
     detect_image_intent,
     parse_image_aspect_ratio,
+    select_image_aspect_ratio,
+    STYLE_DIRECTIVES,
+    MAX_IMAGE_REFERENCES,
     is_contextual_image_followup,
     ImageIntent,
 )
@@ -202,9 +205,9 @@ def _office_media_action(
             return detected.intent.value
         if detected.intent == ImageIntent.ANALYZE:
             return None
-        if _OFFICE_IMPROVE_ACTION_RE.search(cleaned):
+        if _OFFICE_IMPROVE_ACTION_RE.match(cleaned.lstrip()):
             return "improve"
-        if _OFFICE_EDIT_ACTION_RE.search(cleaned):
+        if _OFFICE_EDIT_ACTION_RE.match(cleaned.lstrip()):
             # "Transforme uma ideia em uma imagem" é criação, não edição de
             # arquivo inexistente. Ações com referência mantêm a rota de edição.
             if re.search(r"(?i)\btransform(?:a|e|ar)\b", cleaned) and not has_images and not re.search(
@@ -1465,7 +1468,7 @@ async def chat(
                         session_key(user_id, request.conversation_id, messages)
                     ).get("last_image_request") or {}
                     text_variation = bool(re.search(
-                        r"(?i)\b(?:outra\s+vers[aã]o|nova\s+vers[aã]o|varia[cç][aã]o|mais\s+escura?|mais\s+clara?)\b",
+                        r"(?i)\b(?:outra\s+vers[aã]o|nova\s+vers[aã]o|varia[cç][aã]o|mais\s+escur[oa]|mais\s+clar[oa])\b",
                         last_user,
                     ))
                     contextual_followup = is_contextual_image_followup(last_user)
@@ -1478,6 +1481,12 @@ async def chat(
                         # como "faz mais simples" ou "troca a cor".
                         image_intent = ImageIntent.GENERATE
                         args["_variation_base"] = previous_media["prompt"]
+                    if (request.chat_mode == "oficina_imagem" and contextual_followup
+                            and not has_image_refs and not previous_media.get("prompt")):
+                        image_intent = ImageIntent.GENERATE
+                    if len(request.images or []) > MAX_IMAGE_REFERENCES:
+                        yield {"type": "result", "content": "Use no máximo 3 imagens de referência."}
+                        return
                     if image_intent in {ImageIntent.EDIT, ImageIntent.IMPROVE} and not has_image_refs:
                         yield {"type": "result", "content": "Para editar ou melhorar, anexe a imagem de referência e envie o pedido novamente."}
                         return
@@ -1492,9 +1501,6 @@ async def chat(
                         prompt = ("Partindo do briefing anterior: "
                                   + str(args["_variation_base"])[:3200]
                                   + "\nMudança solicitada agora: " + last_user[:1800])
-                    if image_style and image_style.lower() not in {"automático", "automatico", "auto"}:
-                        prompt += "\nEstilo solicitado: " + image_style + ". Preserve as demais instruções do usuário."
-                    prompt = await refine_media_brief(prompt, kind="image", style=image_style)
                     if not prompt:
                         yield {"type": "result", "content": "Descreva a imagem a gerar."}
                         return
@@ -1508,22 +1514,31 @@ async def chat(
                         yield {"type": "result", "content": str(exc)}
                         return
                     yield {"type": "phase", "phase": "generating_image"}
+                    if image_intent == ImageIntent.GENERATE and not has_image_refs:
+                        prompt = await refine_media_brief(prompt, kind="image", style=image_style)
+                    directive = STYLE_DIRECTIVES.get(image_style.casefold())
+                    if directive and image_intent != ImageIntent.IMPROVE:
+                        prompt += "\n" + directive + " Preserve as demais instruções do usuário."
+                    prompt = prompt[:8000]
                     refs = [
                         {"mime": image.mime, "data": image.data, "name": image.name}
                         for image in (request.images or [])
                         if image.data
                     ]
-                    use_reference = image_intent in {ImageIntent.EDIT, ImageIntent.IMPROVE} or bool(
-                        _IMAGE_REFERENCE_RE.search(last_user)
+                    use_reference = bool(refs) and (
+                        request.chat_mode == "oficina_imagem"
+                        or image_intent in {ImageIntent.EDIT, ImageIntent.IMPROVE}
+                        or bool(_IMAGE_REFERENCE_RE.search(last_user))
+                        or bool(re.search(r"(?i)\b(?:combin[ea]|junt[ea]|mescl[ea]|combine|merge)\b", last_user))
+                    )
+                    aspect_ratio = select_image_aspect_ratio(
+                        request.image_aspect_ratio if request.chat_mode == "oficina_imagem" else None,
+                        last_user, use_reference,
                     )
                     try:
                         result = await generate_image(
                             prompt,
-                            aspect_ratio=(
-                                request.image_aspect_ratio
-                                if request.chat_mode == "oficina_imagem" and request.image_aspect_ratio in {"1:1", "16:9", "9:16", "4:3", "3:4"}
-                                else parse_image_aspect_ratio(last_user)
-                            ),
+                            aspect_ratio=aspect_ratio,
                             reference_images=(refs or None) if use_reference else None,
                         )
                     except Exception:
@@ -1546,7 +1561,8 @@ async def chat(
                             "mime": result.get("mime") or "image/png",
                             "data": result["base64"],
                             "model": result.get("model"),
-                            "prompt": prompt[:200],
+                            "prompt": result.get("prompt") or prompt,
+                            "aspect_ratio": result.get("aspect_ratio") or aspect_ratio,
                         },
                     }
                     try:
@@ -1554,7 +1570,7 @@ async def chat(
                         state = load_session(key)
                         state["last_image_request"] = {
                             "prompt": prompt[:4000],
-                            "aspect_ratio": request.image_aspect_ratio or args.get("aspect_ratio") or "1:1",
+                            "aspect_ratio": result.get("aspect_ratio") or aspect_ratio,
                             "style": image_style,
                         }
                         save_session(state)

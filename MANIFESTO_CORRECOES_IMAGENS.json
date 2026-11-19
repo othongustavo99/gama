@@ -1,0 +1,15 @@
+{
+  "lib/core/image_reference_intent.dart": "0926e86b4e2176a17c057d6bbbc5e6bf878cb4230cae9232362448c65c566642",
+  "lib/screens/chat_screen.dart": "e96c2d554cdd3fc0e13a49b59065ad29800419a39e4cdebed869cc325675433a",
+  "lib/widgets/chat_composer.dart": "81348276aef03f86cb13bab0d0c0ef14eb5037bd7c4fd3d122daddb2c2c607bf",
+  "lib/widgets/message_content.dart": "0243fdef227b26f49eab06432623e8869e9412fd82d762abe472695b5af0d155",
+  "lib/services/ollama_service.dart": "4ae4eaacc2437f1f15cef2c8a11f243cd8b737fbe0ee47fc5484dee82b23e1a6",
+  "backend/app/core/image_gen.py": "75aecac4e982c2ab9b50f4b57e80b9802ac1ed4c2ad6c4744a7c114ef8d55f70",
+  "backend/app/core/image_analyzer/preprocessor.py": "6890738d516e7105e8a3a69e7a1b50e693161fb8570d1e92038c2ec3d68e095f",
+  "backend/app/routes/chat.py": "baedc5fc2b2082a4efc9217a926711a6f13f607857baa26fb9ee64a547637d3f",
+  "backend/app/core/media_prompt_director.py": "de247fa8bb3d99ba6478c475272c1bd4875d0bb636235f8e8d2f01c3c457b809",
+  "test/image_reference_intent_test.dart": "1e2885d737d0cbe503533f06ef705aa5c946d67a35c305965746e021da22b984",
+  "test/image_workshop_ui_test.dart": "34767144aef0f919d345b352a2a6b4cf3f07de35fd91f39316b08e4054b9a888",
+  "backend/tests/test_image_workshop_fixes.py": "fc21d6bdcf9cf4c8750a573f6508f7e06006acd10553edea683d2a10366ce0a8",
+  "CORRECOES_CRIACAO_IMAGENS.md": "4682d6df4de05ab994eba9efee2852e8e56291b34b32bbe21a2946139011475a"
+}

@@ -58,6 +58,55 @@ void main() {
     }
   });
 
+  group('Oficina estrita: briefings nominais com verbos não viram edição', () {
+    for (final prompt in [
+      'Uma mulher na praia, o vento nela fazendo o cabelo voar',
+      'Retrato de um velho pescador, luz suave, adicione rugas',
+      'Cidade futurista à noite, melhore os detalhes dos prédios',
+      'Dragão azul com asas, torne as escamas brilhantes',
+      'Um quarto aconchegante, deixe a luz mais quente',
+    ]) {
+      test(
+        prompt,
+        () => expect(
+          ImageReferenceIntent.requiresPreviousImage(prompt, strict: true),
+          isFalse,
+        ),
+      );
+    }
+    for (final prompt in [
+      'faz mais escuro',
+      'faz mais claro',
+      'troca a cor do fundo',
+      'outra versão',
+      'mais escuro',
+      'mais claro',
+      'Deixa mais clean e elegante',
+      'Crie outra versão dessa imagem em anime',
+    ]) {
+      test(
+        prompt,
+        () => expect(
+          ImageReferenceIntent.requiresPreviousImage(prompt, strict: true),
+          isTrue,
+        ),
+      );
+    }
+    test('Verbo solto permanece compatível fora da Oficina', () {
+      expect(
+        ImageReferenceIntent.requiresPreviousImage('Adicione estrelas'),
+        isTrue,
+      );
+      expect(
+        ImageReferenceIntent.requiresPreviousImage(
+          'Adicione estrelas',
+          strict: true,
+        ),
+        isFalse,
+      );
+    });
+  });
+
   test('Pergunta conceitual não inicia edição', () {
     expect(
       ImageReferenceIntent.requiresPreviousImage('Como editar uma imagem?'),

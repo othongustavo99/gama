@@ -114,6 +114,32 @@ def prepare_image(raw: bytes, *, name: str, query: str) -> PreparedImage:
         )
 
 
+def prepare_for_edit(raw: bytes, name: str) -> PreparedImage:
+    """Preserve alpha and detail, enforcing the same input/output byte limits."""
+    if not raw or len(raw) > MAX_INPUT_BYTES:
+        raise ValueError(f"Imagem vazia ou acima de 12 MB: {name}")
+    with Image.open(io.BytesIO(raw)) as source:
+        image = ImageOps.exif_transpose(source)
+        has_alpha = "A" in image.getbands() or "transparency" in image.info
+        image = image.convert("RGBA" if has_alpha else "RGB")
+        image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+        # Resize only as needed to meet the byte cap; never flatten transparency.
+        for _ in range(12):
+            buf = io.BytesIO()
+            if has_alpha:
+                image.save(buf, "PNG", optimize=True)
+            else:
+                image.save(buf, "JPEG", quality=94, optimize=True)
+            encoded = buf.getvalue()
+            if len(encoded) <= MAX_OUTPUT_BYTES:
+                return PreparedImage(name, "image/png" if has_alpha else "image/jpeg",
+                    base64.b64encode(encoded).decode("ascii"), *image.size,
+                    len(raw), len(encoded), "edit")
+            image = image.resize((max(1, round(image.width * .85)), max(1, round(image.height * .85))),
+                                 Image.Resampling.LANCZOS)
+    raise ValueError(f"Não foi possível preparar a imagem dentro de 4 MB: {name}")
+
+
 def prepare_many(images: Iterable[dict], query: str) -> list[PreparedImage]:
     result: list[PreparedImage] = []
     for image in list(images)[:3]:

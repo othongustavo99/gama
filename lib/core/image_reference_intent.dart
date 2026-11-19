@@ -12,7 +12,7 @@ class ImageReferenceIntent {
     r'\b(?:imagem|foto|ilustra[cç][aã]o|desenho|arte|figura)\s+'
     r'(?:anterior|acima|que (?:voc[eê]|a gama|a gamma) (?:fez|gerou|criou)|'
     r'que (?:enviei|anexei))\b|'
-    r'\b(?:isso|nela|nele|nessa|nela mesma|nessa mesma|a anterior|'
+    r'\b(?:a anterior|'
     r'a de antes|a ultima|a última)\b',
     caseSensitive: false,
   );
@@ -55,6 +55,7 @@ class ImageReferenceIntent {
     r'simplifique|refa[cç]a|recrie)\b[\s\S]{0,80}?\b(?:cor(?:es)?|paleta|'
     r'fundo|estilo|luz|ilumina[cç][aã]o|contraste|satura[cç][aã]o|'
     r'composi[cç][aã]o|visual|detalhes?)\b'
+    r'|(?:um\s+pouco\s+)?(?:mais|menos)\s+(?:escur[oa]|clar[oa]|simples?|minimalista|clean|realista|suave|detalhad[oa])\b'
     r'|(?:outra|nova)\s+vers[aã]o\b'
     r'|\bvaria[cç][aã]o\b'
     r')\s*$',
@@ -80,7 +81,7 @@ class ImageReferenceIntent {
 
   /// True apenas quando há uma edição/variação da mídia anterior implícita
   /// ou explícita. Anexar uma nova imagem continua sendo decisão do usuário.
-  static bool requiresPreviousImage(String text) {
+  static bool requiresPreviousImage(String text, {bool strict = false}) {
     final request = text.trim();
     if (request.isEmpty || _information.hasMatch(request)) return false;
     if (_explicitReference.hasMatch(request)) return true;
@@ -92,6 +93,7 @@ class ImageReferenceIntent {
 
     if (_contextualFollowUp.hasMatch(request)) return true;
 
+    if (strict) return false;
     if (_newCreation.hasMatch(request)) return false;
     return _editAction.hasMatch(request);
   }

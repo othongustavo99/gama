@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import re
 import sqlite3
@@ -151,8 +152,8 @@ _FOLLOWUP_VARIATION = re.compile(
     r")\s*$"
 )
 
-_FOLLOWUP_ACTION = re.compile(
-    r"(?i)\b(faz|fa[cç]a|deixa|deixe|torna|torne|troca|troque|muda|mude|"
+_FOLLOWUP_START = re.compile(
+    r"(?i)^\s*(?:por\s+favor[,:!\s]*)?(?:faz|fa[cç]a|deixa|deixe|torna|torne|troca|troque|muda|mude|"
     r"altera|altere|ajusta|ajuste|simplifica|simplifique|refa[cç]a|recrie)\b"
 )
 _FOLLOWUP_TRAIT = re.compile(
@@ -246,13 +247,13 @@ def is_contextual_image_followup(user_text: str) -> bool:
     if has_explicit_new_creation:
         return False
 
-    if re.search(r"(?i)\b(?:outra|nova)\s+vers[aã]o\b|\bvaria[cç][aã]o\b", text):
+    if re.search(r"(?i)^\s*(?:por\s+favor[,:!\s]*)?(?:(?:outra|nova)\s+vers[aã]o|varia[cç][aã]o)\b", text):
         return True
-    if _FOLLOWUP_ACTION.search(text) and _FOLLOWUP_TRAIT.search(text):
+    if _FOLLOWUP_START.search(text) and _FOLLOWUP_TRAIT.search(text):
         return True
     if re.search(
-        r"(?i)\b(?:mais|menos)(?:\s+um\s+pouco)?\s+"
-        r"(?:simples?|minimalista|clean|escura?|clara?|vibrante|suave|forte|"
+        r"(?i)^\s*(?:por\s+favor[,:!\s]*)?(?:um\s+pouco\s+)?(?:mais|menos)(?:\s+um\s+pouco)?\s+"
+        r"(?:simples?|minimalista|clean|escur[oa]|clar[oa]|vibrante|suave|forte|"
         r"detalhad[oa]|realista|cartunesc[oa]|futurista|moderno|elegante|"
         r"s[oó]brio|dram[aá]tic[oa])\b",
         text,
@@ -426,16 +427,16 @@ def build_image_prompt(user_text: str, intent: Optional[ImageIntent] = None) -> 
 
     if intent == ImageIntent.IMPROVE:
         return (
-            f"Improve and enhance this image: {cleaned}. "
-            f"Higher resolution, sharper details, better lighting, natural colors, "
-            f"professional quality, no artifacts."
+            f"Enhance this exact image: {cleaned}. Keep the same subject, faces, text, composition and colors. "
+            "Only improve sharpness, noise, lighting and fine detail. Do not add or remove elements."
         )
 
     if intent == ImageIntent.EDIT:
         return (
             f"{cleaned}. "
             f"Edit the provided image accordingly. Keep the original composition and style "
-            f"unless the user asked to change them. High quality, coherent result."
+            f"unless the user asked to change them. Do not change anything that was not requested. "
+            "High quality, coherent result."
         )
 
     # GENERATE: não imponha iluminação natural, realismo ou ausência de texto.
@@ -495,13 +496,72 @@ def parse_image_aspect_ratio(text: str) -> str:
     match = re.search(r"(?<!\d)(1:1|16:9|9:16|4:3|3:4|3:2|2:3)(?!\d)", content)
     if match:
         return match.group(1)
-    if re.search(r"\b(vertical|retrato|stories?|reels?|tiktok|shorts?)\b", content):
+    if re.search(r"\b(vertical|stories?|reels?|tiktok|shorts?)\b", content):
         return "9:16"
     if re.search(r"\b(horizontal|paisagem|widescreen|panor[aâ]mic[oa])\b", content):
         return "16:9"
     if re.search(r"\b(quadrad[oa]|square)\b", content):
         return "1:1"
     return "1:1"
+
+
+SUPPORTED_ASPECT_RATIOS = ("1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3")
+# Gama caps references at three to bound uploads and preprocessing work.
+MAX_IMAGE_REFERENCES = 3
+STYLE_DIRECTIVES = {
+    "foto": "Fotografia realista, profundidade de campo natural, texturas nítidas.",
+    "ilustração": "Ilustração autoral, formas expressivas, traços e cores coerentes.",
+    "3d": "Render 3D, materiais bem definidos, iluminação de estúdio.",
+    "anime": "Arte anime, desenho expressivo, linhas limpas e sombreamento em células.",
+    "aquarela": "Pintura em aquarela, pigmentos translúcidos, bordas suaves.",
+    "pixel art": "Pixel art, grade de pixels nítida, paleta limitada, sem suavização.",
+    "minimalista": "Composição minimalista, poucos elementos, formas simples, espaço negativo.",
+    "neon/cyberpunk": "Neon/Cyberpunk, luzes neon, atmosfera tecnológica, contrastes cromáticos.",
+    "neon": "Neon, luzes coloridas, atmosfera tecnológica e contraste cromático.",
+}
+
+
+def closest_aspect_ratio(w: int, h: int) -> str:
+    if w <= 0 or h <= 0:
+        return "1:1"
+    return min(SUPPORTED_ASPECT_RATIOS,
+               key=lambda ratio: abs(int(ratio.split(":")[0]) / int(ratio.split(":")[1]) - w / h))
+
+
+def requested_image_aspect_ratio(text: str) -> str | None:
+    """None means no explicit dimension (a portrait subject is not a dimension)."""
+    if re.search(r"(?i)(?<!\d)(?:1:1|16:9|9:16|4:3|3:4|3:2|2:3)(?!\d)|"
+                 r"\b(?:vertical|stories?|reels?|tiktok|shorts?|horizontal|paisagem|"
+                 r"widescreen|panor[aâ]mic[oa]|quadrad[oa]|square)\b", text or ""):
+        return parse_image_aspect_ratio(text)
+    return None
+
+
+def select_image_aspect_ratio(ui_ratio: str | None, text: str, has_reference: bool) -> str:
+    return (ui_ratio if ui_ratio in SUPPORTED_ASPECT_RATIOS else None) or requested_image_aspect_ratio(text) or ("auto_ref" if has_reference else "1:1")
+
+
+def fallback_image_size(model: str, ratio: str) -> str:
+    """Documented GPT Image 2 sizes, with standard-size support for older models."""
+    w, h = map(int, ratio.split(":"))
+    if "gpt-image-2" in model:
+        return {"1:1": "1024x1024", "16:9": "1536x864", "9:16": "864x1536",
+                "4:3": "1536x1152", "3:4": "1152x1536", "3:2": "1536x1024",
+                "2:3": "1024x1536"}[ratio]
+    if "dall-e-3" in model:
+        return "1792x1024" if w > h else "1024x1792" if h > w else "1024x1024"
+    return "1536x1024" if w > h else "1024x1536" if h > w else "1024x1024"
+
+
+async def _post_image_with_retry(client, url, *, headers, payload):
+    response = await client.post(url, headers=headers, json=payload)
+    if response.status_code in {429, 502, 503, 504} or (
+        response.status_code == 401 and "user not found" in response.text.casefold()
+    ):
+        await asyncio.sleep(0.6)
+        response = await client.post(url, headers=headers, json=payload)
+    # Transport timeouts propagate: a request may already have been billed.
+    return response
 
 
 async def generate_image(
@@ -538,24 +598,26 @@ async def generate_image(
         "aspect_ratio": aspect_ratio,
     }
 
-    # Image-to-image uses the same endpoint as generation. Normalize the first
-    # attached image so unsupported formats (for example BMP/GIF) and very
-    # large uploads do not make an otherwise valid edit request fail.
+    if len(reference_images or []) > MAX_IMAGE_REFERENCES:
+        return {"ok": False, "error": "Use no máximo 3 imagens de referência.", "model": model_id}
     if reference_images:
-        from .image_analyzer.preprocessor import prepare_many
-
-        prepared = prepare_many(reference_images[:1], prompt)
-        if not prepared:
-            return {"ok": False, "error": "A imagem anexada não pôde ser preparada", "model": model_id}
+        from .image_analyzer.preprocessor import prepare_for_edit
+        try:
+            prepared = [prepare_for_edit(base64.b64decode(image.get("data") or "", validate=True),
+                                         str(image.get("name") or "imagem"))
+                        for image in reference_images]
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": f"Não foi possível preparar a referência: {exc}", "model": model_id}
         reference = prepared[0]
+        if aspect_ratio == "auto_ref":
+            aspect_ratio = closest_aspect_ratio(reference.width, reference.height)
         payload["input_references"] = [
-            {
-                "type": "image_url",
-                "image_url": {
-                    "url": f"data:{reference.mime};base64,{reference.data}"
-                },
-            }
+            {"type": "image_url", "image_url": {"url": f"data:{image.mime};base64,{image.data}"}}
+            for image in prepared
         ]
+    if aspect_ratio not in SUPPORTED_ASPECT_RATIOS:
+        aspect_ratio = "1:1"
+    payload["aspect_ratio"] = aspect_ratio
 
     _usage_owner = usage_owner()
     try:
@@ -564,25 +626,13 @@ async def generate_image(
         return {"ok": False, "error": str(exc), "model": model_id, "budget_blocked": True}
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            r = await client.post(url, headers=headers, json=payload)
-
-            # O OpenRouter já apresentou "401 User not found" durante falhas
-            # transitórias na camada de autenticação. Repetimos uma vez, sem
-            # repetir erros permanentes ou qualquer chamada que já foi aceita.
-            if r.status_code == 401 and "user not found" in r.text.casefold():
-                await asyncio.sleep(0.6)
-                r = await client.post(url, headers=headers, json=payload)
-
+            r = await _post_image_with_retry(client, url, headers=headers, payload=payload)
             if r.status_code == 404 and not reference_images:
-                r = await client.post(
-                    f"{settings.OPENROUTER_BASE_URL}/images/generations",
+                r = await _post_image_with_retry(
+                    client, f"{settings.OPENROUTER_BASE_URL}/images/generations",
                     headers=headers,
-                    json={
-                        "model": model_id,
-                        "prompt": prompt[:8000],
-                        "n": 1,
-                        "size": "1024x1024",
-                    },
+                    payload={"model": model_id, "prompt": prompt[:8000], "n": 1,
+                             "size": fallback_image_size(model_id, aspect_ratio)},
                 )
             if not r.is_success:
                 logger.warning("image gen fail %s: %s", r.status_code, r.text[:400])
@@ -654,5 +704,6 @@ async def generate_image(
         "mime": mime,
         "base64": b64,
         "model": model_id,
-        "prompt": prompt[:500],
+        "prompt": prompt[:8000],
+        "aspect_ratio": aspect_ratio,
     }

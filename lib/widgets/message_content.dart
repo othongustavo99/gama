@@ -273,12 +273,14 @@ Future<void> _shareImageFile(
 
 class _FullscreenImageDialog extends StatelessWidget {
   final Widget image;
+  final Object heroTag;
   final String? sourcePath;
   final String base64Data;
   final String mime;
 
   const _FullscreenImageDialog({
     required this.image,
+    required this.heroTag,
     required this.sourcePath,
     required this.base64Data,
     required this.mime,
@@ -299,7 +301,9 @@ class _FullscreenImageDialog extends StatelessWidget {
               child: InteractiveViewer(
                 minScale: 0.5,
                 maxScale: 5,
-                child: Center(child: image),
+                child: Center(
+                  child: Hero(tag: heroTag, child: image),
+                ),
               ),
             ),
             SafeArea(
@@ -461,9 +465,15 @@ class MessageContentView extends StatelessWidget {
             final memoryBytes = img.base64.isEmpty
                 ? null
                 : base64Decode(img.base64);
+            final heroTag = ('gama-image', context, images.indexOf(img));
+            final cacheWidth =
+                (MediaQuery.sizeOf(context).width *
+                        MediaQuery.devicePixelRatioOf(context))
+                    .round();
             final imageWidget = fileExists
                 ? Image.file(
                     File(filePath!),
+                    cacheWidth: cacheWidth,
                     fit: BoxFit.contain,
                     gaplessPlayback: true,
                     errorBuilder: (_, __, ___) => Text(
@@ -473,6 +483,7 @@ class MessageContentView extends StatelessWidget {
                   )
                 : Image.memory(
                     memoryBytes!,
+                    cacheWidth: cacheWidth,
                     fit: BoxFit.contain,
                     gaplessPlayback: true,
                     errorBuilder: (_, __, ___) => Text(
@@ -489,16 +500,24 @@ class MessageContentView extends StatelessWidget {
                     button: true,
                     label: 'Abrir imagem em tela cheia',
                     child: GestureDetector(
-                      onTap: () => showDialog<void>(
-                        context: context,
-                        barrierColor: Colors.black87,
-                        builder: (_) => _FullscreenImageDialog(
-                          image: fileExists
-                              ? Image.file(File(filePath!), fit: BoxFit.contain)
-                              : Image.memory(memoryBytes!, fit: BoxFit.contain),
-                          sourcePath: fileExists ? filePath : null,
-                          base64Data: img.base64,
-                          mime: img.mime,
+                      onTap: () => Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(
+                          fullscreenDialog: true,
+                          builder: (_) => _FullscreenImageDialog(
+                            heroTag: heroTag,
+                            image: fileExists
+                                ? Image.file(
+                                    File(filePath!),
+                                    fit: BoxFit.contain,
+                                  )
+                                : Image.memory(
+                                    memoryBytes!,
+                                    fit: BoxFit.contain,
+                                  ),
+                            sourcePath: fileExists ? filePath : null,
+                            base64Data: img.base64,
+                            mime: img.mime,
+                          ),
                         ),
                       ),
                       child: MouseRegion(
@@ -507,7 +526,7 @@ class MessageContentView extends StatelessWidget {
                           borderRadius: BorderRadius.circular(14),
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxHeight: 480),
-                            child: imageWidget,
+                            child: Hero(tag: heroTag, child: imageWidget),
                           ),
                         ),
                       ),
@@ -537,9 +556,11 @@ class MessageContentView extends StatelessWidget {
                               logSwallowed(error, stack);
                               if (!context.mounted) return;
                               ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text(
-                                  'Não foi possível salvar ou abrir a imagem. Tente novamente.',
-                                )),
+                                const SnackBar(
+                                  content: Text(
+                                    'Não foi possível salvar ou abrir a imagem. Tente novamente.',
+                                  ),
+                                ),
                               );
                             }
                           },
@@ -566,8 +587,10 @@ class MessageContentView extends StatelessWidget {
             logSwallowed(error, stack);
             return Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text('Não foi possível exibir esta imagem.',
-                  style: TextStyle(color: context.gama.textMuted)),
+              child: Text(
+                'Não foi possível exibir esta imagem.',
+                style: TextStyle(color: context.gama.textMuted),
+              ),
             );
           }
         },
@@ -575,50 +598,52 @@ class MessageContentView extends StatelessWidget {
     }
 
     final body = Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (images.isNotEmpty) ...[
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final columns = images.length > 1 && constraints.maxWidth >= 600 ? 2 : 1;
-                final itemWidth = columns == 1
-                    ? constraints.maxWidth
-                    : (constraints.maxWidth - 10) / 2;
-                return Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: images
-                      .map(
-                        (img) => SizedBox(
-                          width: itemWidth,
-                          child: buildGeneratedImage(img),
-                        ),
-                      )
-                      .toList(growable: false),
-                );
-              },
-            ),
-          ],
-          if (parsed.text.isNotEmpty)
-            _MarkdownMessage(
-              text: parsed.text,
-              isUser: isUser,
-              streaming: streaming,
-              referenceCode: referenceCode,
-              referenceLanguage: referenceLanguage,
-              textStyle: textStyle,
-              onTapLink: onTapLink,
-            ),
-          if (parsed.attachments.isNotEmpty) ...[
-            if (parsed.text.isNotEmpty) const SizedBox(height: 10),
-            ...parsed.attachments.map(
-              (a) => Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: _AttachmentChip(preview: a, isUser: isUser),
-              ),
-            ),
-          ],
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (images.isNotEmpty) ...[
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final columns = images.length > 1 && constraints.maxWidth >= 600
+                  ? 2
+                  : 1;
+              final itemWidth = columns == 1
+                  ? constraints.maxWidth
+                  : (constraints.maxWidth - 10) / 2;
+              return Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: images
+                    .map(
+                      (img) => SizedBox(
+                        width: itemWidth,
+                        child: buildGeneratedImage(img),
+                      ),
+                    )
+                    .toList(growable: false),
+              );
+            },
+          ),
         ],
+        if (parsed.text.isNotEmpty)
+          _MarkdownMessage(
+            text: parsed.text,
+            isUser: isUser,
+            streaming: streaming,
+            referenceCode: referenceCode,
+            referenceLanguage: referenceLanguage,
+            textStyle: textStyle,
+            onTapLink: onTapLink,
+          ),
+        if (parsed.attachments.isNotEmpty) ...[
+          if (parsed.text.isNotEmpty) const SizedBox(height: 10),
+          ...parsed.attachments.map(
+            (a) => Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: _AttachmentChip(preview: a, isUser: isUser),
+            ),
+          ),
+        ],
+      ],
     );
     return standaloneSelection ? SelectionArea(child: body) : body;
   }
@@ -640,10 +665,7 @@ class MessageContentView extends StatelessWidget {
 /// Evita File.existsSync no build do chat: o acesso ao disco ocorre fora
 /// da thread de renderização e só é repetido quando o caminho da imagem muda.
 class _AsyncFileAvailability extends StatefulWidget {
-  const _AsyncFileAvailability({
-    required this.path,
-    required this.builder,
-  });
+  const _AsyncFileAvailability({required this.path, required this.builder});
 
   final String? path;
   final Widget Function(bool exists, bool checking) builder;
@@ -759,7 +781,10 @@ class _MemoizedMessageContentViewState
         oldWidget.standaloneSelection != widget.standaloneSelection ||
         oldWidget.referenceCode != widget.referenceCode ||
         oldWidget.referenceLanguage != widget.referenceLanguage ||
-        !_sameGeneratedImages(oldWidget.additionalImages, widget.additionalImages)) {
+        !_sameGeneratedImages(
+          oldWidget.additionalImages,
+          widget.additionalImages,
+        )) {
       _cachedContent = _createContent();
     }
   }
@@ -1010,10 +1035,7 @@ class _MarkdownPartViewState extends State<_MarkdownPartView> {
       );
     }
     if (widget.streaming && part.endOffset == null) {
-      return Text(
-        streamingTextPreview(part.content),
-        style: widget.textStyle,
-      );
+      return Text(streamingTextPreview(part.content), style: widget.textStyle);
     }
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
@@ -1087,10 +1109,14 @@ class _BoundedMarkdownImage extends StatelessWidget {
               Icon(icon, color: context.gama.accent, size: 20),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(text,
+                child: Text(
+                  text,
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: context.gama.textSecondary, fontSize: 12),
+                  style: TextStyle(
+                    color: context.gama.textSecondary,
+                    fontSize: 12,
+                  ),
                 ),
               ),
             ],
@@ -1101,9 +1127,11 @@ class _BoundedMarkdownImage extends StatelessWidget {
       return status('Prévia não disponível para este endereço.');
     }
     if (streaming) {
-      return status(label.isEmpty
-          ? 'Imagem em preparação…'
-          : 'Imagem em preparação: $label');
+      return status(
+        label.isEmpty
+            ? 'Imagem em preparação…'
+            : 'Imagem em preparação: $label',
+      );
     }
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 340, maxHeight: 240),
@@ -1113,9 +1141,8 @@ class _BoundedMarkdownImage extends StatelessWidget {
           uri.toString(),
           height: 220,
           fit: BoxFit.contain,
-          loadingBuilder: (context, child, progress) => progress == null
-              ? child
-              : status('Carregando imagem…'),
+          loadingBuilder: (context, child, progress) =>
+              progress == null ? child : status('Carregando imagem…'),
           errorBuilder: (_, __, ___) =>
               status('Não foi possível carregar a imagem.'),
         ),
@@ -1169,15 +1196,23 @@ List<_CodePart> _splitStableParagraphs(List<_CodePart> parts, int length) {
           segment.contains(r'\]')) {
         continue;
       }
-      output.add(_CodePart(
-        isCode: false, content: segment, endOffset: offset + boundary.end,
-      ));
+      output.add(
+        _CodePart(
+          isCode: false,
+          content: segment,
+          endOffset: offset + boundary.end,
+        ),
+      );
       start = boundary.end;
     }
     if (start < value.length) {
-      output.add(_CodePart(
-        isCode: false, content: value.substring(start), endOffset: part.endOffset,
-      ));
+      output.add(
+        _CodePart(
+          isCode: false,
+          content: value.substring(start),
+          endOffset: part.endOffset,
+        ),
+      );
     }
   }
   return output;
@@ -1188,19 +1223,23 @@ List<_CodePart> _splitCodeBlocks(String text, {bool streaming = false}) {
   var cursor = 0;
   for (final block in fencedCodeBlocks(text, streaming: streaming)) {
     if (block.start > cursor) {
-      parts.add(_CodePart(
-        isCode: false,
-        content: text.substring(cursor, block.start),
-        endOffset: block.start,
-      ));
+      parts.add(
+        _CodePart(
+          isCode: false,
+          content: text.substring(cursor, block.start),
+          endOffset: block.start,
+        ),
+      );
     }
-    parts.add(_CodePart(
-      isCode: block.end != null,
-      isOpenCode: block.end == null,
-      content: block.content(text),
-      language: block.language,
-      endOffset: block.end,
-    ));
+    parts.add(
+      _CodePart(
+        isCode: block.end != null,
+        isOpenCode: block.end == null,
+        content: block.content(text),
+        language: block.language,
+        endOffset: block.end,
+      ),
+    );
     cursor = block.end ?? text.length;
   }
   if (cursor < text.length || parts.isEmpty) {
@@ -1234,7 +1273,8 @@ class _StreamingCodeTextState extends State<_StreamingCodeText> {
   @override
   void didUpdateWidget(covariant _StreamingCodeText oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.style != widget.style || !widget.code.startsWith(oldWidget.code)) {
+    if (oldWidget.style != widget.style ||
+        !widget.code.startsWith(oldWidget.code)) {
       _complete.clear();
       _tailStart = 0;
       _scanned = 0;
@@ -1247,7 +1287,9 @@ class _StreamingCodeTextState extends State<_StreamingCodeText> {
     while (next >= 0) {
       if (next + 1 - _tailStart >= 1600) {
         final end = widget.code.codeUnitAt(next - 1) == 13 ? next - 1 : next;
-        _complete.add(Text(widget.code.substring(_tailStart, end), style: widget.style));
+        _complete.add(
+          Text(widget.code.substring(_tailStart, end), style: widget.style),
+        );
         _tailStart = next + 1;
       }
       next = widget.code.indexOf('\n', next + 1);
@@ -1350,9 +1392,11 @@ class _CopyableCodeBlockState extends State<_CopyableCodeBlock> {
     }
     if (!mounted) return;
     setState(() => _copied = true);
-    unawaited(HapticFeedback.lightImpact().catchError((Object error, StackTrace stack) {
-      logSwallowed(error, stack, context: 'confirmar cópia do código');
-    }));
+    unawaited(
+      HapticFeedback.lightImpact().catchError((Object error, StackTrace stack) {
+        logSwallowed(error, stack, context: 'confirmar cópia do código');
+      }),
+    );
     await Future<void>.delayed(const Duration(milliseconds: 1400));
     if (mounted) setState(() => _copied = false);
   }
@@ -1365,9 +1409,8 @@ class _CopyableCodeBlockState extends State<_CopyableCodeBlock> {
         filename: 'gama_codigo_$stamp.$_extension',
       );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Código salvo')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Código salvo')));
     } catch (error, stack) {
       showFriendlyError(
         mounted ? context : null,
@@ -1395,9 +1438,15 @@ class _CopyableCodeBlockState extends State<_CopyableCodeBlock> {
     final cached = _highlightedCodeCache[cacheKey];
     if (cached != null) return cached;
     final theme = <String, TextStyle>{
-      'comment': TextStyle(color: palette.textMuted, fontStyle: FontStyle.italic),
+      'comment': TextStyle(
+        color: palette.textMuted,
+        fontStyle: FontStyle.italic,
+      ),
       'quote': TextStyle(color: palette.textMuted),
-      'keyword': TextStyle(color: palette.accentCool, fontWeight: FontWeight.w600),
+      'keyword': TextStyle(
+        color: palette.accentCool,
+        fontWeight: FontWeight.w600,
+      ),
       'selector-tag': TextStyle(color: palette.accentCool),
       'title': TextStyle(color: palette.accent),
       'function': TextStyle(color: palette.accent),
@@ -1469,16 +1518,18 @@ class _CopyableCodeBlockState extends State<_CopyableCodeBlock> {
   }
 
   void _openFullscreen() {
-    Navigator.of(context).push(GamaPageRoute<void>(
-      builder: (_) => _CopyableCodeBlock(
-        code: widget.code,
-        language: widget.language,
-        referenceCode: widget.referenceCode,
-        referenceLanguage: widget.referenceLanguage,
-        isUser: widget.isUser,
-        fullscreen: true,
+    Navigator.of(context).push(
+      GamaPageRoute<void>(
+        builder: (_) => _CopyableCodeBlock(
+          code: widget.code,
+          language: widget.language,
+          referenceCode: widget.referenceCode,
+          referenceLanguage: widget.referenceLanguage,
+          isUser: widget.isUser,
+          fullscreen: true,
+        ),
       ),
-    ));
+    );
   }
 
   void _moreAction(String value) {
@@ -1493,13 +1544,15 @@ class _CopyableCodeBlockState extends State<_CopyableCodeBlock> {
         _openInOficina();
         return;
       case 'compare':
-        Navigator.of(context).push(GamaPageRoute<void>(
-          builder: (_) => CodeDiffScreen(
-            original: widget.referenceCode!,
-            proposed: widget.code,
-            language: widget.language,
+        Navigator.of(context).push(
+          GamaPageRoute<void>(
+            builder: (_) => CodeDiffScreen(
+              original: widget.referenceCode!,
+              proposed: widget.code,
+              language: widget.language,
+            ),
           ),
-        ));
+        );
         return;
     }
   }
@@ -1519,13 +1572,21 @@ class _CopyableCodeBlockState extends State<_CopyableCodeBlock> {
       if (widget.fullscreen)
         PopupMenuItem(
           value: 'wrap',
-          child: Text(_wrapLines ? 'Desativar quebra de linha' : 'Ativar quebra de linha'),
+          child: Text(
+            _wrapLines ? 'Desativar quebra de linha' : 'Ativar quebra de linha',
+          ),
         ),
       const PopupMenuItem(value: 'save', child: Text('Baixar como arquivo')),
       if (!widget.isUser)
-        const PopupMenuItem(value: 'workshop', child: Text('Abrir código na Oficina')),
+        const PopupMenuItem(
+          value: 'workshop',
+          child: Text('Abrir código na Oficina'),
+        ),
       if (_canCompare)
-        const PopupMenuItem(value: 'compare', child: Text('Comparar com original')),
+        const PopupMenuItem(
+          value: 'compare',
+          child: Text('Comparar com original'),
+        ),
     ],
   );
 
@@ -1548,7 +1609,9 @@ class _CopyableCodeBlockState extends State<_CopyableCodeBlock> {
               text: _highlightedText(palette),
               textScaler: MediaQuery.textScalerOf(context),
               maxLines: widget.fullscreen ? null : 12,
-              overflow: widget.fullscreen ? TextOverflow.clip : TextOverflow.fade,
+              overflow: widget.fullscreen
+                  ? TextOverflow.clip
+                  : TextOverflow.fade,
               softWrap: !widget.fullscreen || _wrapLines,
             ),
           );
@@ -1591,7 +1654,11 @@ class _CopyableCodeBlockState extends State<_CopyableCodeBlock> {
             color: palette.surfaceElevated,
             child: Row(
               children: [
-                Icon(Icons.code_rounded, size: 16, color: palette.textSecondary),
+                Icon(
+                  Icons.code_rounded,
+                  size: 16,
+                  color: palette.textSecondary,
+                ),
                 const SizedBox(width: 7),
                 Expanded(
                   child: Text(

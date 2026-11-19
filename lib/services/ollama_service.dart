@@ -27,6 +27,7 @@ class ChatStreamEvent {
   /// Imagem gerada (base64 puro, sem data: prefix)
   final String? imageBase64;
   final String? imageMime;
+  final String? imagePrompt;
   final Map<String, dynamic>? artifact;
   final bool truncated;
   final bool done;
@@ -40,6 +41,7 @@ class ChatStreamEvent {
     this.sources,
     this.imageBase64,
     this.imageMime,
+    this.imagePrompt,
     this.artifact,
     this.truncated = false,
     this.done = false,
@@ -59,6 +61,7 @@ class ChatStreamEvent {
     String? memoryUndoEventId,
     String? imageBase64,
     String? imageMime,
+    String? imagePrompt,
     Map<String, dynamic>? artifact,
     bool truncated = false,
   }) => ChatStreamEvent._(
@@ -69,6 +72,7 @@ class ChatStreamEvent {
     memoryUndoEventId: memoryUndoEventId,
     imageBase64: imageBase64,
     imageMime: imageMime,
+    imagePrompt: imagePrompt,
     artifact: artifact,
     truncated: truncated,
   );
@@ -107,7 +111,8 @@ ChatApiException _friendlyDioException(DioException error) {
       retryable: false,
     );
   }
-  if (status == 429 && boundedDetail != null &&
+  if (status == 429 &&
+      boundedDetail != null &&
       CommercialLimitMessage.isPlanLimit(boundedDetail)) {
     return ChatApiException(
       CommercialLimitMessage.display(boundedDetail),
@@ -270,10 +275,12 @@ class OllamaService {
   Future<bool> ping({String? baseUrl}) async {
     final probe = baseUrl == null
         ? null
-        : Dio(BaseOptions(
-            baseUrl: baseUrl.replaceFirst(RegExp(r'/+$'), ''),
-            connectTimeout: const Duration(seconds: 5),
-          ));
+        : Dio(
+            BaseOptions(
+              baseUrl: baseUrl.replaceFirst(RegExp(r'/+$'), ''),
+              connectTimeout: const Duration(seconds: 5),
+            ),
+          );
     try {
       final dio = probe ?? _client();
       final response = await dio.get(
@@ -378,7 +385,8 @@ class OllamaService {
       String? locationContext;
       final locationRequest = _latestUserMessageText(messages);
       if (!isOficina && _requestNeedsCurrentLocation(locationRequest)) {
-        locationContext = await LocationService.instance.currentLocationContext();
+        locationContext = await LocationService.instance
+            .currentLocationContext();
       }
       final response = await dio.post(
         '/chat',
@@ -545,6 +553,7 @@ class OllamaService {
       final query = m['web_search'] as String?;
       String? imgB64;
       String? imgMime;
+      String? imgPrompt;
       List<Map<String, dynamic>>? sources;
       final rawSources = m['sources'];
       if (rawSources is List) {
@@ -560,6 +569,7 @@ class OllamaService {
       if (img is Map) {
         imgB64 = img['data']?.toString();
         imgMime = img['mime']?.toString() ?? 'image/png';
+        imgPrompt = img['prompt']?.toString();
       }
       yield ChatStreamEvent.meta(
         phase: phase,
@@ -569,6 +579,7 @@ class OllamaService {
         memoryUndoEventId: undoEventId is String ? undoEventId : null,
         imageBase64: imgB64,
         imageMime: imgMime,
+        imagePrompt: imgPrompt,
         artifact: artifact,
         truncated: truncated,
       );

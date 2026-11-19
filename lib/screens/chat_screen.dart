@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:speech_to_text/speech_to_text.dart';
@@ -110,20 +111,108 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _stoppingGeneration = false;
   ConversationStopController? _windowsStopController;
   final _codeFilesCache = <String, (String, List<CodeArtifactFile>)>{};
-  bool get _isWindows => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+  bool get _isWindows =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
   // Paginação de apresentação: mantém todas as mensagens no Hive e na API.
   final ChatHistoryWindow _historyWindow = ChatHistoryWindow();
   String? _newMessageAnimationId;
   Timer? _clearMessagesTimer;
   final ChatGenerationClock _generationClock = ChatGenerationClock();
   Duration get _generationElapsed => _generationClock.value;
-  String _imageAspectRatio = '1:1';
+  String _imageAspectRatio = 'Auto';
   String _imageStyle = 'Automático';
+  String _generationImageAspectRatio = '1:1';
   int _videoDuration = 5;
   String _videoResolution = '480p';
   String _videoAspectRatio = '16:9';
   bool _videoGenerateAudio = true;
-  String? _beforeImagePath;
+  final Map<String, String> _beforeByMessageId = {};
+  String? _pendingBeforePath;
+  Future<void>? _imageSettingsReady;
+
+  Future<void> _loadImageSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      setState(() {
+        _imageAspectRatio = prefs.getString('oficina_image_ratio') ?? 'Auto';
+        _imageStyle = prefs.getString('oficina_image_style') ?? 'Automático';
+      });
+    } catch (error, stack) {
+      logSwallowed(error, stack, context: 'carregar ajustes de imagem');
+    }
+  }
+
+  Future<String> _resolveImageRatio(
+    String text,
+    List<ProcessedAttachment> pending,
+  ) async {
+    if (_imageAspectRatio != 'Auto') {
+      return _imageAspectRatio;
+    }
+    final ratio = RegExp(r'(?<!\d)(1:1|16:9|9:16|4:3|3:4|3:2|2:3)(?!\d)')
+        .firstMatch(text);
+    if (ratio != null) return ratio.group(1)!;
+    if (RegExp(
+      r'\b(vertical|stories?|reels?|tiktok|shorts?)\b',
+      caseSensitive: false,
+    ).hasMatch(text)) {
+      return '9:16';
+    }
+    if (RegExp(
+      r'\b(horizontal|paisagem|widescreen|panor[aâ]mic[oa])\b',
+      caseSensitive: false,
+    ).hasMatch(text)) {
+      return '16:9';
+    }
+    if (RegExp(
+      r'\b(quadrad[oa]|square)\b',
+      caseSensitive: false,
+    ).hasMatch(text)) {
+      return '1:1';
+    }
+    final path = pending
+        .where((a) => a.isNativeImage)
+        .map((a) => a.sourcePath)
+        .whereType<String>()
+        .firstOrNull;
+    if (path != null) {
+      try {
+        final codec = await instantiateImageCodec(
+          await File(path).readAsBytes(),
+          targetWidth: 256,
+        );
+        try {
+          final frame = await codec.getNextFrame();
+          final ratio = frame.image.width / frame.image.height;
+          frame.image.dispose();
+          final options = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'];
+          double distance(String value) {
+            final parts = value.split(':');
+            return (int.parse(parts[0]) / int.parse(parts[1]) - ratio).abs();
+          }
+
+          options.sort((a, b) => distance(a).compareTo(distance(b)));
+          return options.first;
+        } finally {
+          codec.dispose();
+        }
+      } catch (error, stack) {
+        logSwallowed(error, stack);
+      }
+    }
+    return '1:1';
+  }
+
+  Future<void> _saveImageSetting(String key, String value) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(key, value);
+    } catch (error, stack) {
+      logSwallowed(error, stack, context: 'salvar ajustes de imagem');
+    }
+  }
+
   bool _isLoading = false;
   // Protege o intervalo assíncrono entre o clique/Enter e o início do stream.
   bool _submittingMessage = false;
@@ -263,6 +352,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _mode = SettingsService.instance.mode;
     SettingsService.instance.addListener(_onModeSettingsChanged);
     if (widget.initialPrompt != null) _controller.text = widget.initialPrompt!;
+    _imageSettingsReady = _loadImageSettings();
     _loadMessages();
     _controller.addListener(_queueDraftSave);
     _controller.addListener(_updateSlashSuggestions);
@@ -449,7 +539,8 @@ class _ChatScreenState extends State<ChatScreen> {
     // Tokens normais aparecem no próximo frame. Um bloco grande é drenado
     // proporcionalmente ao que chegou, em vez de seguir uma taxa fixa.
     final pending = _streamRevealQueue.length;
-    final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    final reduceMotion =
+        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     final count = pending <= 256 || reduceMotion
         ? pending
         : (pending / 2).ceil();
@@ -578,41 +669,46 @@ class _ChatScreenState extends State<ChatScreen> {
     await _sendMessage();
   }
 
-  Future<void> _editGeneratedImage(String? path, String prompt) async {
-    if (_isLoading) return;
+  Future<void> _editGeneratedImage(String? path) async {
+    if (_isLoading || _submittingMessage) return;
     if (path == null || !await File(path).exists()) {
-      _snack('Não encontrei a imagem anterior para editar.');
+      _snack('Não encontrei a imagem.');
       return;
     }
     try {
       final attachment = await _attachmentService.processFile(path);
-      if (!mounted) return;
-      if (!attachment.isNativeImage) {
-        _snack('Não consegui preparar a imagem anterior para edição.');
-        return;
-      }
-      setState(() => _attachments.add(attachment));
+      if (!mounted || _isLoading || !attachment.isNativeImage) return;
+      setState(() {
+        _attachments
+          ..removeWhere((a) => a.isNativeImage)
+          ..add(attachment);
+      });
+      _controller.clear();
+      _composerFocusNode.requestFocus();
     } catch (error, stack) {
       logSwallowed(error, stack);
-      _snack('Não consegui anexar a imagem anterior.');
-      return;
+      _snack('Não consegui anexar a imagem para edição.');
     }
-    await _sendImageFollowup(prompt);
   }
 
   Future<void> _varyGeneratedImage(String? path, String prompt) async {
+    if (_isLoading || _submittingMessage) return;
     if (path == null || !await File(path).exists()) {
       _snack('Não encontrei a imagem anterior para criar uma variação.');
       return;
     }
     try {
       final attachment = await _attachmentService.processFile(path);
-      if (!mounted) return;
+      if (!mounted || _isLoading || _submittingMessage) return;
       if (!attachment.isNativeImage) {
         _snack('Não consegui preparar a imagem anterior para variação.');
         return;
       }
-      setState(() => _attachments.add(attachment));
+      setState(() {
+        _attachments
+          ..removeWhere((a) => a.isNativeImage)
+          ..add(attachment);
+      });
       await _sendImageFollowup(prompt);
     } catch (error, stack) {
       logSwallowed(error, stack);
@@ -643,16 +739,28 @@ class _ChatScreenState extends State<ChatScreen> {
             runSpacing: 6,
             children: [
               for (final name in const [
-                'Dart', 'Python', 'JavaScript', 'TypeScript', 'Java', 'C#', 'Go', 'Rust',
+                'Dart',
+                'Python',
+                'JavaScript',
+                'TypeScript',
+                'Java',
+                'C#',
+                'Go',
+                'Rust',
               ])
-                ActionChip(label: Text(name), onPressed: () => Navigator.pop(context, name)),
+                ActionChip(
+                  label: Text(name),
+                  onPressed: () => Navigator.pop(context, name),
+                ),
             ],
           ),
         ),
       ),
     );
     if (language != null) {
-      _draftCodeFollowUp('Converta o código da resposta anterior para $language, preservando o comportamento.');
+      _draftCodeFollowUp(
+        'Converta o código da resposta anterior para $language, preservando o comportamento.',
+      );
     }
   }
 
@@ -678,15 +786,39 @@ class _ChatScreenState extends State<ChatScreen> {
     return '';
   }
 
-  String? _imagePathFromContent(String content) {
-    final match = RegExp(
-      r'\[gama_image_file\]\s*mime:[^\n]+\s*path:([^\n]+)\s*\[/gama_image_file\]',
-    ).firstMatch(content);
-    return match?.group(1)?.trim();
-  }
+  static final RegExp _imageFilePattern = RegExp(
+    r'\[gama_image_file\]\s*mime:[^\n]+\s*path:([^\n]+)\s*\[/gama_image_file\]',
+  );
+
+  List<String> _imagePathsFromContent(String content) => _imageFilePattern
+      .allMatches(content)
+      .map((match) => match.group(1)!.trim())
+      .toList();
+
+  String? _imagePathFromContent(String content) =>
+      _imagePathsFromContent(content).lastOrNull;
+
+  String _imagePrompt(Message message, String? path, int index) =>
+      message.artifacts
+          .where((a) => a['kind'] == 'image' && a['local_path'] == path)
+          .map((a) => a['prompt']?.toString())
+          .whereType<String>()
+          .lastOrNull ??
+      _precedingUserPrompt(index);
+
+  String? _beforeImageFor(Message message, String? path) =>
+      message.artifacts
+          .where((a) => a['kind'] == 'image' && a['local_path'] == path)
+          .map((a) => a['before_path']?.toString())
+          .whereType<String>()
+          .lastOrNull ??
+      _beforeByMessageId[message.id];
 
   bool _looksLikeImageEditRequest(String text) =>
-      ImageReferenceIntent.requiresPreviousImage(text);
+      ImageReferenceIntent.requiresPreviousImage(
+        text,
+        strict: widget.oficinaKind == OficinaKind.imagem,
+      );
 
   String? _latestGeneratedImagePath() {
     for (final message in _messages.reversed) {
@@ -1305,7 +1437,9 @@ class _ChatScreenState extends State<ChatScreen> {
       _artifactsByMessageId.clear();
       for (final message in _messages) {
         if (message.artifacts.isNotEmpty) {
-          _artifactsByMessageId[message.id] = message.artifacts;
+          _artifactsByMessageId[message.id] = message.artifacts
+              .where((a) => a['kind'] != 'image' || a['artifact_id'] != null)
+              .toList();
         }
       }
       _sourcesByMessageId.clear();
@@ -1503,8 +1637,9 @@ class _ChatScreenState extends State<ChatScreen> {
     return restored;
   }
 
-  String get _streamStatusLabel =>
-      _voiceResponsePending ? '$kAppName ainda está respondendo' : _chatStatusLabel;
+  String get _streamStatusLabel => _voiceResponsePending
+      ? '$kAppName ainda está respondendo'
+      : _chatStatusLabel;
 
   String get _chatStatusLabel {
     if (_streamPhase.startsWith('artifact_generating:')) {
@@ -1980,14 +2115,34 @@ class _ChatScreenState extends State<ChatScreen> {
     final actions = <(IconData, String, VoidCallback)>[
       (Icons.copy_rounded, 'Copiar', () => _copyMessage(message)),
       if (canEdit) ...[
-        (Icons.edit_outlined, 'Editar e reenviar', () => _editAndResend(message, index)),
-        (Icons.refresh_rounded, 'Tentar novamente', () => _retryUserMessage(message, index)),
+        (
+          Icons.edit_outlined,
+          'Editar e reenviar',
+          () => _editAndResend(message, index),
+        ),
+        (
+          Icons.refresh_rounded,
+          'Tentar novamente',
+          () => _retryUserMessage(message, index),
+        ),
       ],
       if (!message.isUser) ...[
-        (Icons.volume_up_outlined, 'Ouvir resposta', () => _speakMessage(message)),
-        (Icons.share_outlined, 'Compartilhar', () => _shareMessage(message, context)),
+        (
+          Icons.volume_up_outlined,
+          'Ouvir resposta',
+          () => _speakMessage(message),
+        ),
+        (
+          Icons.share_outlined,
+          'Compartilhar',
+          () => _shareMessage(message, context),
+        ),
         if (_canRegenerateMessage(index))
-          (Icons.refresh_rounded, 'Regenerar resposta', () => _regenerateResponse(index)),
+          (
+            Icons.refresh_rounded,
+            'Regenerar resposta',
+            () => _regenerateResponse(index),
+          ),
       ],
       (Icons.download_outlined, 'Baixar', () => _downloadMessage(message)),
     ];
@@ -2001,8 +2156,12 @@ class _ChatScreenState extends State<ChatScreen> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Text(
-                TimeOfDay.fromDateTime(message.timestamp.toLocal()).format(sheetContext),
-                style: TextStyle(color: sheetContext.gama.textSecondary, fontSize: 12),
+                TimeOfDay.fromDateTime(message.timestamp.toLocal())
+                    .format(sheetContext),
+                style: TextStyle(
+                  color: sheetContext.gama.textSecondary,
+                  fontSize: 12,
+                ),
               ),
             ),
             for (final (icon, label, perform) in actions)
@@ -2015,16 +2174,25 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       ),
     );
-    if (!mounted || index >= _messages.length || _messages[index].id != message.id) return;
+    if (!mounted ||
+        index >= _messages.length ||
+        _messages[index].id != message.id)
+      return;
     action?.call();
   }
 
-  Widget _messageInteraction(Message message, int index, {required Widget child}) {
+  Widget _messageInteraction(
+    Message message,
+    int index, {
+    required Widget child,
+  }) {
     return SelectionArea(
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
         onTap: () => setState(() {
-          _selectedMessageId = _selectedMessageId == message.id ? null : message.id;
+          _selectedMessageId = _selectedMessageId == message.id
+              ? null
+              : message.id;
         }),
         // Pressionar e segurar pertence à seleção nativa de texto.
         // O menu de ações fica disponível pelo botão "Mais ações".
@@ -2043,19 +2211,43 @@ class _ChatScreenState extends State<ChatScreen> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Text(
-              TimeOfDay.fromDateTime(message.timestamp.toLocal()).format(context),
+              TimeOfDay.fromDateTime(message.timestamp.toLocal())
+                  .format(context),
               style: TextStyle(color: context.gama.textSecondary, fontSize: 12),
             ),
           ),
-        _messageAction(Icons.copy_rounded, 'Copiar', () => _copyMessage(message)),
-        if (selected && message.isUser && !_isLoading && _canReusePrompt(message))
-          _messageAction(Icons.edit_outlined, 'Editar e reenviar', () => _editAndResend(message, index)),
+        _messageAction(
+          Icons.copy_rounded,
+          'Copiar',
+          () => _copyMessage(message),
+        ),
+        if (selected &&
+            message.isUser &&
+            !_isLoading &&
+            _canReusePrompt(message))
+          _messageAction(
+            Icons.edit_outlined,
+            'Editar e reenviar',
+            () => _editAndResend(message, index),
+          ),
         if (selected && !message.isUser) ...[
-          _messageAction(Icons.volume_up_outlined, 'Ouvir resposta', () => _speakMessage(message)),
+          _messageAction(
+            Icons.volume_up_outlined,
+            'Ouvir resposta',
+            () => _speakMessage(message),
+          ),
           if (_canRegenerateMessage(index))
-            _messageAction(Icons.refresh_rounded, 'Regenerar resposta', () => _regenerateResponse(index)),
+            _messageAction(
+              Icons.refresh_rounded,
+              'Regenerar resposta',
+              () => _regenerateResponse(index),
+            ),
         ],
-        _messageAction(Icons.more_horiz_rounded, 'Mais ações', () => _showMessageContextMenu(message, index)),
+        _messageAction(
+          Icons.more_horiz_rounded,
+          'Mais ações',
+          () => _showMessageContextMenu(message, index),
+        ),
       ],
     );
   }
@@ -2076,19 +2268,23 @@ class _ChatScreenState extends State<ChatScreen> {
     final label = switch (daysAgo) {
       0 => 'Hoje',
       1 => 'Ontem',
-      _ => local.year == now.year
-          ? dateFormat.formatShortMonthDay(local)
-          : dateFormat.formatCompactDate(local),
+      _ =>
+        local.year == now.year
+            ? dateFormat.formatShortMonthDay(local)
+            : dateFormat.formatCompactDate(local),
     };
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Semantics(
         header: true,
-        child: Text(label, style: TextStyle(
-          color: context.gama.textSecondary,
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-        )),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: context.gama.textSecondary,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
       ),
     );
   }
@@ -2256,7 +2452,9 @@ class _ChatScreenState extends State<ChatScreen> {
   List<CodeArtifactFile> _codeFilesFor(Message message) {
     final cached = _codeFilesCache[message.id];
     if (cached != null && cached.$1 == message.content) return cached.$2;
-    final files = CodeArtifactFile.fromMarkdown(extractGamaImages(message.content).$1);
+    final files = CodeArtifactFile.fromMarkdown(
+      extractGamaImages(message.content).$1,
+    );
     if (_codeFilesCache.length >= 80 && cached == null) {
       _codeFilesCache.remove(_codeFilesCache.keys.first);
     }
@@ -2264,28 +2462,43 @@ class _ChatScreenState extends State<ChatScreen> {
     return files;
   }
 
-  List<CodeArchive> _codeArchivesFor(Message message) => CodeArchive.fromArtifacts(
-    _artifactsByMessageId[message.id] ?? message.artifacts,
-  );
+  List<CodeArchive> _codeArchivesFor(Message message) =>
+      CodeArchive.fromArtifacts(
+        _artifactsByMessageId[message.id] ?? message.artifacts,
+      );
 
-  Map<String, String> _codeOriginals(Message message, int index, List<CodeArtifactFile> snippets) {
+  Map<String, String> _codeOriginals(
+    Message message,
+    int index,
+    List<CodeArtifactFile> snippets,
+  ) {
     final previous = message.selectedVariantIndex > 0
-        ? CodeArtifactFile.fromMarkdown(message.variants[message.selectedVariantIndex - 1])
+        ? CodeArtifactFile.fromMarkdown(
+            message.variants[message.selectedVariantIndex - 1],
+          )
         : index > 0 && _messages[index - 1].isUser
         ? _codeFilesFor(_messages[index - 1])
         : const <CodeArtifactFile>[];
     final originals = {for (final file in previous) file.name: file.content!};
     final reference = widget.codeComparisonBase;
-    if (reference != null && reference.trim().isNotEmpty && snippets.length == 1) {
+    if (reference != null &&
+        reference.trim().isNotEmpty &&
+        snippets.length == 1) {
       final language = widget.codeComparisonLanguage?.toLowerCase() ?? '';
-      if (language.isEmpty || snippets.single.language.toLowerCase() == language) {
+      if (language.isEmpty ||
+          snippets.single.language.toLowerCase() == language) {
         originals.putIfAbsent(snippets.single.name, () => reference);
       }
     }
     return originals;
   }
 
-  void _openCodePanel(Message message, int index, {String? archiveId, String? initialFile}) {
+  void _openCodePanel(
+    Message message,
+    int index, {
+    String? archiveId,
+    String? initialFile,
+  }) {
     if (!mounted || _artifactRouteOpen) return;
     final snippets = _codeFilesFor(message);
     final archives = _codeArchivesFor(message);
@@ -2301,7 +2514,8 @@ class _ChatScreenState extends State<ChatScreen> {
       initialFile: initialFile,
       onClose: close,
       onDownloadArchive: (archive) => _downloadGeneratedArtifact(
-        archive.id, archive.name,
+        archive.id,
+        archive.name,
         expectedSha256: archive.sha256,
         expectedSize: archive.size,
         openAfterDownload: false,
@@ -2309,27 +2523,37 @@ class _ChatScreenState extends State<ChatScreen> {
     );
 
     if (_isWindows) {
-      setState(() => _windowsCodePanel = panel(() {
-        if (mounted) setState(() => _windowsCodePanel = null);
-      }));
+      setState(
+        () => _windowsCodePanel = panel(() {
+          if (mounted) setState(() => _windowsCodePanel = null);
+        }),
+      );
       return;
     }
     _artifactRouteOpen = true;
-    Navigator.of(context).push(GamaPageRoute<void>(
-      builder: (context) => Scaffold(
-        body: panel(() => Navigator.of(context).pop()),
-      ),
-    )).whenComplete(() => _artifactRouteOpen = false);
+    Navigator.of(context)
+        .push(
+          GamaPageRoute<void>(
+            builder: (context) =>
+                Scaffold(body: panel(() => Navigator.of(context).pop())),
+          ),
+        )
+        .whenComplete(() => _artifactRouteOpen = false);
   }
 
   void _maybeOpenCodePanel(Message message, int generationEpoch) {
-    final shouldOpen = _codeArchivesFor(message).isNotEmpty ||
+    final shouldOpen =
+        _codeArchivesFor(message).isNotEmpty ||
         _codeFilesFor(message).any((file) => file.isLong);
     if (!shouldOpen) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_generation.isCurrent(generationEpoch) ||
-          _isLoading || !_followStream || _controller.text.trim().isNotEmpty ||
-          _windowsCodePanel != null || ModalRoute.of(context)?.isCurrent != true) {
+      if (!mounted ||
+          !_generation.isCurrent(generationEpoch) ||
+          _isLoading ||
+          !_followStream ||
+          _controller.text.trim().isNotEmpty ||
+          _windowsCodePanel != null ||
+          ModalRoute.of(context)?.isCurrent != true) {
         return;
       }
       final index = _messages.indexOf(message);
@@ -2337,7 +2561,11 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
-  Widget _codeActions(Message message, int index, {required bool showQuickActions}) {
+  Widget _codeActions(
+    Message message,
+    int index, {
+    required bool showQuickActions,
+  }) {
     final files = _codeFilesFor(message);
     final archives = _codeArchivesFor(message);
     if (files.isEmpty && archives.isEmpty) return const SizedBox.shrink();
@@ -2394,22 +2622,31 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!mounted) return;
     final scope = LocalAccountScope.current().key;
     final id = eventId?.trim() ?? '';
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: const Text('Memória atualizada'),
-      duration: const Duration(seconds: 8),
-      action: id.isEmpty ? null : SnackBarAction(
-        label: 'Desfazer',
-        onPressed: () async {
-          if (!mounted || LocalAccountScope.current().key != scope) return;
-          try {
-            await _memory.undo(id);
-            _snack('Alteração na memória desfeita');
-          } catch (error, stack) {
-            _showActionError(error, stack, acao: 'desfazer a alteração na memória');
-          }
-        },
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text('Memória atualizada'),
+        duration: const Duration(seconds: 8),
+        action: id.isEmpty
+            ? null
+            : SnackBarAction(
+                label: 'Desfazer',
+                onPressed: () async {
+                  if (!mounted || LocalAccountScope.current().key != scope)
+                    return;
+                  try {
+                    await _memory.undo(id);
+                    _snack('Alteração na memória desfeita');
+                  } catch (error, stack) {
+                    _showActionError(
+                      error,
+                      stack,
+                      acao: 'desfazer a alteração na memória',
+                    );
+                  }
+                },
+              ),
       ),
-    ));
+    );
   }
 
   Future<void> _showAttachMenu() async {
@@ -2830,7 +3067,10 @@ class _ChatScreenState extends State<ChatScreen> {
     required String data,
     required String mime,
     required String messageId,
+    String? prompt,
+    String? beforePath,
   }) async {
+    String? storedPath;
     String block;
     try {
       final bytes = base64Decode(data);
@@ -2850,6 +3090,7 @@ class _ChatScreenState extends State<ChatScreen> {
         sourceBytes: bytes,
         conversationId: widget.conversationId,
       );
+      storedPath = path;
       if (path == null || path.isEmpty) {
         // Último recurso de compatibilidade: mantém a imagem visível caso o
         // armazenamento local falhe, embora esse caso excepcional ocupe mais
@@ -2875,9 +3116,19 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     final messageToUpdate = target;
     if (messageToUpdate == null) return;
-    setState(
-      () => messageToUpdate.content = '${messageToUpdate.content}$block',
-    );
+    setState(() {
+      messageToUpdate.content = '${messageToUpdate.content}$block';
+      if (beforePath != null) _beforeByMessageId[messageId] = beforePath;
+      messageToUpdate.artifacts = [
+        ...messageToUpdate.artifacts,
+        {
+          'kind': 'image',
+          'local_path': storedPath,
+          'prompt': prompt,
+          'before_path': beforePath,
+        },
+      ];
+    });
     if (messageToUpdate.isInBox) {
       try {
         await _service.updateMessageContent(
@@ -2992,10 +3243,14 @@ class _ChatScreenState extends State<ChatScreen> {
     // Continuidade visual: a API precisa receber os bytes da imagem de
     // referência na mensagem atual; o histórico substitui esses bytes por um
     // marcador para evitar reenviar base64 antigo.
+    await _imageSettingsReady;
+    if (!mounted) return;
     final draftText = _controller.text.trim();
     final isImageEdit = _looksLikeImageEditRequest(draftText);
     final alreadyHasImage = _attachments.any((a) => a.isNativeImage);
-    if (isImageEdit && !alreadyHasImage) {
+    if (isImageEdit &&
+        !alreadyHasImage &&
+        _regeneratingAssistantMessage == null) {
       final previousImagePath = _latestGeneratedImagePath();
       if (previousImagePath != null) {
         try {
@@ -3013,12 +3268,13 @@ class _ChatScreenState extends State<ChatScreen> {
           _snack('Não consegui carregar a imagem anterior para edição.');
           return;
         }
-      } else if (widget.oficinaKind == OficinaKind.imagem) {
-        _snack(
-          'Não encontrei a imagem anterior. Anexe-a novamente para editar.',
-        );
-        return;
       }
+    }
+
+    if (widget.oficinaKind == OficinaKind.imagem &&
+        _attachments.where((a) => a.isNativeImage).length > 3) {
+      _snack('Use no máximo 3 imagens de referência por pedido.');
+      return;
     }
 
     // A seleção do arquivo pode terminar antes da indexação no servidor.
@@ -3131,6 +3387,13 @@ class _ChatScreenState extends State<ChatScreen> {
         _regeneratingAssistantMessage != null &&
         _regeneratingUserMessage != null;
     final pending = List<ProcessedAttachment>.from(_attachments);
+    _generationImageAspectRatio = await _resolveImageRatio(rawText, pending);
+    if (!mounted) return;
+    _pendingBeforePath = pending
+        .where((a) => a.isNativeImage)
+        .map((a) => a.sourcePath)
+        .whereType<String>()
+        .firstOrNull;
     _retryRawText = rawText;
     _retryAttachments = List<ProcessedAttachment>.from(pending);
     if (_failedAssistantMessageId != null && !isRegeneration) {
@@ -3267,7 +3530,7 @@ class _ChatScreenState extends State<ChatScreen> {
         featurePreferences: pluginFlags,
         chatMode: resolvedChatMode,
         imageAspectRatio: oficina == OficinaKind.imagem
-            ? _imageAspectRatio
+            ? (_imageAspectRatio == 'Auto' ? null : _imageAspectRatio)
             : null,
         imageStyle: oficina == OficinaKind.imagem ? _imageStyle : null,
         videoDuration: oficina == OficinaKind.video ? _videoDuration : null,
@@ -3386,7 +3649,12 @@ class _ChatScreenState extends State<ChatScreen> {
                 artifactId.isEmpty ||
                 !artifacts.any((a) => a['artifact_id'] == artifactId)) {
               artifacts.add(incoming);
-              _messages.last.artifacts = artifacts;
+              _messages.last.artifacts = [
+                ..._messages.last.artifacts.where(
+                  (a) => a['kind'] == 'image' && a['artifact_id'] == null,
+                ),
+                ...artifacts,
+              ];
               // Salva imediatamente se esta mensagem já estiver no Hive.
               // Respostas novas são salvas completas em onDone/onError.
               if (_messages.last.isInBox) {
@@ -3409,6 +3677,8 @@ class _ChatScreenState extends State<ChatScreen> {
                 data: event.imageBase64!,
                 mime: event.imageMime ?? 'image/png',
                 messageId: assistant.last.id,
+                prompt: event.imagePrompt,
+                beforePath: _pendingBeforePath,
               );
               _pendingGeneratedImages.add(imageStore);
             }
@@ -3796,7 +4066,10 @@ class _ChatScreenState extends State<ChatScreen> {
           if (pending != null) await pending;
           if (!_generation.isCurrent(stopEpoch)) return;
           if (lastMessage.isInBox) {
-            await _service.updateMessageContent(lastMessage, lastMessage.content);
+            await _service.updateMessageContent(
+              lastMessage,
+              lastMessage.content,
+            );
           } else {
             await _service.addMessage(lastMessage);
           }
@@ -3933,7 +4206,10 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
-  Widget _buildModeFloatingControl(BuildContext context, {bool compact = false}) {
+  Widget _buildModeFloatingControl(
+    BuildContext context, {
+    bool compact = false,
+  }) {
     final palette = context.gama;
     final menu = PopupMenuButton<GamaMode>(
       enabled: !_isLoading,
@@ -3968,9 +4244,7 @@ class _ChatScreenState extends State<ChatScreen> {
       padding: EdgeInsets.zero,
       shape: palette.isCyberpunk
           ? null
-          : RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(20),
-            ),
+          : RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: SizedBox(
         height: _headerControlHeight,
         child: Padding(
@@ -4022,7 +4296,10 @@ class _ChatScreenState extends State<ChatScreen> {
     return AnimatedBuilder(
       animation: _service,
       builder: (context, _) {
-        final savedTitle = _service.conversationById(widget.conversationId)?.title.trim();
+        final savedTitle = _service
+            .conversationById(widget.conversationId)
+            ?.title
+            .trim();
         final title = (savedTitle == null || savedTitle.isEmpty)
             ? (widget.oficinaKind?.conversationTitle ?? 'Nova conversa')
             : savedTitle;
@@ -4180,7 +4457,8 @@ class _ChatScreenState extends State<ChatScreen> {
       final userScrollDirection = _scrollController.hasClients
           ? _scrollController.position.userScrollDirection
           : ScrollDirection.idle;
-      final keepAtEnd = _nearBottomCache &&
+      final keepAtEnd =
+          _nearBottomCache &&
           (!_isLoading || _followStream) &&
           userScrollDirection == ScrollDirection.idle;
       setState(() => _composerHeight = height);
@@ -4237,9 +4515,14 @@ class _ChatScreenState extends State<ChatScreen> {
       onVideoAspectRatioChanged: (v) => setState(() => _videoAspectRatio = v),
       onVideoGenerateAudioChanged: (v) =>
           setState(() => _videoGenerateAudio = v),
-      onImageAspectRatioChanged: (value) =>
-          setState(() => _imageAspectRatio = value),
-      onImageStyleChanged: (value) => setState(() => _imageStyle = value),
+      onImageAspectRatioChanged: (value) {
+        setState(() => _imageAspectRatio = value);
+        unawaited(_saveImageSetting('oficina_image_ratio', value));
+      },
+      onImageStyleChanged: (value) {
+        setState(() => _imageStyle = value);
+        unawaited(_saveImageSetting('oficina_image_style', value));
+      },
       oficinaShortcuts: widget.oficinaKind == OficinaKind.programar
           ? [
               ActionChip(
@@ -4408,7 +4691,9 @@ class _ChatScreenState extends State<ChatScreen> {
                                     cacheExtent: 320,
                                     itemCount: messagePresentation.itemCount,
                                     itemBuilder: (context, listIndex) {
-                                      if (messagePresentation.isLoadEarlierRow(listIndex)) {
+                                      if (messagePresentation.isLoadEarlierRow(
+                                        listIndex,
+                                      )) {
                                         return Center(
                                           child: Padding(
                                             padding: const EdgeInsets.only(
@@ -4429,15 +4714,18 @@ class _ChatScreenState extends State<ChatScreen> {
                                       }
                                       // Mantém o índice REAL usado por editar,
                                       // regenerar, anexos e histórico de fontes.
-                                      final index = messagePresentation.messageIndexForRow(listIndex);
+                                      final index = messagePresentation
+                                          .messageIndexForRow(listIndex);
                                       final msg = _messages[index];
                                       final isUser = msg.isUser;
                                       final isLastAssistant =
                                           !isUser &&
                                           index == _messages.length - 1;
 
-                                      final isSelected = _selectedMessageId == msg.id;
-                                      final startsDay = messagePresentation.startsDayAt(index);
+                                      final isSelected =
+                                          _selectedMessageId == msg.id;
+                                      final startsDay = messagePresentation
+                                          .startsDayAt(index);
 
                                       final bubble = TweenAnimationBuilder<double>(
                                         key: ValueKey(
@@ -4524,7 +4812,9 @@ class _ChatScreenState extends State<ChatScreen> {
                                                           decoration: isUser
                                                               ? BoxDecoration(
                                                                   // Balão sólido, sem gradiente decorativo.
-                                                                  color: context.gama.bubbleUser,
+                                                                  color: context
+                                                                      .gama
+                                                                      .bubbleUser,
                                                                   borderRadius: const BorderRadius.only(
                                                                     topLeft:
                                                                         Radius.circular(
@@ -4562,7 +4852,8 @@ class _ChatScreenState extends State<ChatScreen> {
                                                                     .trim()
                                                                     .isNotEmpty)
                                                                   MessageContentView(
-                                                                    standaloneSelection: false,
+                                                                    standaloneSelection:
+                                                                        false,
                                                                     content: msg
                                                                         .content,
                                                                     isUser:
@@ -4617,7 +4908,11 @@ class _ChatScreenState extends State<ChatScreen> {
                                                                             'generating_image'
                                                                     ? _ImageGenerationPlaceholder(
                                                                         aspectRatio:
-                                                                            _imageAspectRatio,
+                                                                            _generationImageAspectRatio,
+                                                                        clock:
+                                                                            _generationClock,
+                                                                        onCancel:
+                                                                            _stopGeneration,
                                                                       )
                                                                     : widget.oficinaKind ==
                                                                           OficinaKind
@@ -4653,11 +4948,16 @@ class _ChatScreenState extends State<ChatScreen> {
                                                                       .isEmpty)
                                                                 Column(
                                                                   crossAxisAlignment:
-                                                                      CrossAxisAlignment.start,
-                                                                  mainAxisSize: MainAxisSize.min,
+                                                                      CrossAxisAlignment
+                                                                          .start,
+                                                                  mainAxisSize:
+                                                                      MainAxisSize
+                                                                          .min,
                                                                   children: [
                                                                     _timedStreamStatus(),
-                                                                    const SizedBox(height: 7),
+                                                                    const SizedBox(
+                                                                      height: 7,
+                                                                    ),
                                                                     const _TypingDots(),
                                                                   ],
                                                                 )
@@ -4679,7 +4979,11 @@ class _ChatScreenState extends State<ChatScreen> {
                                                                       ) => widget.oficinaKind == OficinaKind.imagem && _streamPhase == 'generating_image'
                                                                       ? _ImageGenerationPlaceholder(
                                                                           aspectRatio:
-                                                                              _imageAspectRatio,
+                                                                              _generationImageAspectRatio,
+                                                                          clock:
+                                                                              _generationClock,
+                                                                          onCancel:
+                                                                              _stopGeneration,
                                                                         )
                                                                       : Column(
                                                                           crossAxisAlignment:
@@ -4708,13 +5012,18 @@ class _ChatScreenState extends State<ChatScreen> {
                                                                       .isEmpty)
                                                                 const Column(
                                                                   crossAxisAlignment:
-                                                                      CrossAxisAlignment.start,
-                                                                  mainAxisSize: MainAxisSize.min,
+                                                                      CrossAxisAlignment
+                                                                          .start,
+                                                                  mainAxisSize:
+                                                                      MainAxisSize
+                                                                          .min,
                                                                   children: [
                                                                     ChatStatusIndicator(
                                                                       label: 'Preparando áudio…',
                                                                     ),
-                                                                    SizedBox(height: 7),
+                                                                    SizedBox(
+                                                                      height: 7,
+                                                                    ),
                                                                     _TypingDots(),
                                                                   ],
                                                                 )
@@ -4726,40 +5035,48 @@ class _ChatScreenState extends State<ChatScreen> {
                                                                 >(
                                                                   valueListenable:
                                                                       _voiceReplyDisplayedText,
-                                                                  builder:
-                                                                      (
-                                                                        context,
-                                                                        content,
-                                                                        _,
-                                                                      ) => Column(
-                                                                        crossAxisAlignment:
-                                                                            CrossAxisAlignment.start,
-                                                                        mainAxisSize: MainAxisSize.min,
-                                                                        children: [
-                                                                          if (content.trim().isNotEmpty)
-                                                                            RepaintBoundary(
-                                                                              child: MessageContentView(
-                                                                                streaming: true,
-                                                                                content: _citationMarkdown(
-                                                                                  msg.id,
-                                                                                  content,
-                                                                                ),
-                                                                                isUser: false,
-                                                                                onTapLink: _openLink,
-                                                                              ),
+                                                                  builder: (context, content, _) => Column(
+                                                                    crossAxisAlignment:
+                                                                        CrossAxisAlignment
+                                                                            .start,
+                                                                    mainAxisSize:
+                                                                        MainAxisSize
+                                                                            .min,
+                                                                    children: [
+                                                                      if (content
+                                                                          .trim()
+                                                                          .isNotEmpty)
+                                                                        RepaintBoundary(
+                                                                          child: MessageContentView(
+                                                                            streaming:
+                                                                                true,
+                                                                            content: _citationMarkdown(
+                                                                              msg.id,
+                                                                              content,
                                                                             ),
-                                                                          const SizedBox(height: 7),
-                                                                          // A animação permanece até o último
-                                                                          // trecho do áudio terminar de tocar.
-                                                                          const RepaintBoundary(
-                                                                            child: _TypingDots(),
+                                                                            isUser:
+                                                                                false,
+                                                                            onTapLink:
+                                                                                _openLink,
                                                                           ),
-                                                                        ],
+                                                                        ),
+                                                                      const SizedBox(
+                                                                        height:
+                                                                            7,
                                                                       ),
+                                                                      // A animação permanece até o último
+                                                                      // trecho do áudio terminar de tocar.
+                                                                      const RepaintBoundary(
+                                                                        child:
+                                                                            _TypingDots(),
+                                                                      ),
+                                                                    ],
+                                                                  ),
                                                                 )
                                                               else
                                                                 MemoizedMessageContentView(
-                                                                  standaloneSelection: false,
+                                                                  standaloneSelection:
+                                                                      false,
                                                                   referenceCode:
                                                                       !isUser &&
                                                                           widget.oficinaKind ==
@@ -4796,78 +5113,107 @@ class _ChatScreenState extends State<ChatScreen> {
                                                                           .contains(
                                                                             '[gama_image]',
                                                                           ))) ...[
-                                                                if (_beforeImagePath !=
-                                                                        null &&
-                                                                    _imagePathFromContent(
-                                                                          msg.content,
-                                                                        ) !=
-                                                                        null &&
-                                                                    _imagePathFromContent(
-                                                                          msg.content,
-                                                                        ) !=
-                                                                        _beforeImagePath)
-                                                                  _BeforeAfterImageSlider(
-                                                                    beforePath:
-                                                                        _beforeImagePath!,
-                                                                    afterPath:
-                                                                        _imagePathFromContent(
-                                                                          msg.content,
-                                                                        )!,
-                                                                  ),
-                                                                _ImageCreationActions(
-                                                                  onVary: () => _varyGeneratedImage(
-                                                                    _imagePathFromContent(
+                                                                for (final imagePath
+                                                                    in extractGamaImages(
                                                                       msg.content,
+                                                                    ).$2.map(
+                                                                      (
+                                                                        image,
+                                                                      ) => image
+                                                                          .filePath,
+                                                                    )) ...[
+                                                                  if (imagePath !=
+                                                                          null &&
+                                                                      _beforeImageFor(
+                                                                            msg,
+                                                                            imagePath,
+                                                                          ) !=
+                                                                          null &&
+                                                                      _beforeImageFor(
+                                                                            msg,
+                                                                            imagePath,
+                                                                          ) !=
+                                                                          imagePath)
+                                                                    _BeforeAfterImageSlider(
+                                                                      beforePath:
+                                                                          _beforeImageFor(
+                                                                            msg,
+                                                                            imagePath,
+                                                                          )!,
+                                                                      afterPath:
+                                                                          imagePath,
                                                                     ),
-                                                                    'Crie uma variação da imagem anterior com esta direção: ${_precedingUserPrompt(index)}',
-                                                                  ),
-                                                                  onEdit: () {
-                                                                    final path =
-                                                                        _imagePathFromContent(
-                                                                          msg.content,
-                                                                        );
-                                                                    _beforeImagePath =
-                                                                        path;
-                                                                    unawaited(
-                                                                      _editGeneratedImage(
-                                                                        path,
-                                                                        'Edite a imagem anterior: ${_precedingUserPrompt(index)}',
-                                                                      ),
-                                                                    );
-                                                                  },
-                                                                  onRegenerate: () =>
-                                                                      _sendImageFollowup(
-                                                                        _precedingUserPrompt(
+                                                                  _ImageCreationActions(
+                                                                    enabled:
+                                                                        !_isLoading &&
+                                                                        !_submittingMessage,
+                                                                    canRegenerate:
+                                                                        index ==
+                                                                        _messages.length -
+                                                                            1,
+                                                                    onVary: () =>
+                                                                        _varyGeneratedImage(
+                                                                          imagePath,
+                                                                          'Crie uma variação da imagem anterior com esta direção: ${_precedingUserPrompt(index)}',
+                                                                        ),
+                                                                    onImprove: () =>
+                                                                        _varyGeneratedImage(
+                                                                          imagePath,
+                                                                          'Melhore a qualidade desta imagem, preservando rostos, texto, composição e cores.',
+                                                                        ),
+                                                                    onEdit: () =>
+                                                                        _editGeneratedImage(
+                                                                          imagePath,
+                                                                        ),
+                                                                    onRegenerate: () =>
+                                                                        _regenerateResponse(
                                                                           index,
                                                                         ),
-                                                                      ),
-                                                                  onViewPrompt: () => showDialog<void>(
-                                                                    context:
-                                                                        context,
-                                                                    builder: (ctx) => AlertDialog(
-                                                                      title:
-                                                                          const Text(
-                                                                            'Prompt da imagem',
+                                                                    onViewPrompt: () => showDialog<void>(
+                                                                      context:
+                                                                          context,
+                                                                      builder: (ctx) => AlertDialog(
+                                                                        title:
+                                                                            const Text(
+                                                                              'Prompt da imagem',
+                                                                            ),
+                                                                        content: SingleChildScrollView(
+                                                                          child: SelectableText(
+                                                                            _imagePrompt(
+                                                                              msg,
+                                                                              imagePath,
+                                                                              index,
+                                                                            ),
                                                                           ),
-                                                                      content: SelectableText(
-                                                                        _precedingUserPrompt(
-                                                                          index,
                                                                         ),
-                                                                      ),
-                                                                      actions: [
-                                                                        TextButton(
-                                                                          onPressed: () => Navigator.pop(
-                                                                            ctx,
-                                                                          ),
-                                                                          child:
-                                                                              const Text(
-                                                                                'Fechar',
+                                                                        actions: [
+                                                                          TextButton.icon(
+                                                                            onPressed: () => Clipboard.setData(
+                                                                              ClipboardData(
+                                                                                text: _imagePrompt(msg, imagePath, index),
                                                                               ),
-                                                                        ),
-                                                                      ],
+                                                                            ),
+                                                                            icon: const Icon(
+                                                                              Icons.copy_rounded,
+                                                                              size: 16,
+                                                                            ),
+                                                                            label: const Text(
+                                                                              'Copiar',
+                                                                            ),
+                                                                          ),
+                                                                          TextButton(
+                                                                            onPressed: () => Navigator.pop(
+                                                                              ctx,
+                                                                            ),
+                                                                            child: const Text(
+                                                                              'Fechar',
+                                                                            ),
+                                                                          ),
+                                                                        ],
+                                                                      ),
                                                                     ),
                                                                   ),
-                                                                ),
+                                                                ],
                                                               ],
                                                               if (!isUser &&
                                                                   (msg.content
@@ -4902,9 +5248,14 @@ class _ChatScreenState extends State<ChatScreen> {
                                                                   onPlayVideo:
                                                                       _cacheVideoArtifact,
                                                                   onPreview: (file) => _openCodePanel(
-                                                                    msg, index,
-                                                                    archiveId: file['archive_id']?.toString(),
-                                                                    initialFile: file['name']?.toString(),
+                                                                    msg,
+                                                                    index,
+                                                                    archiveId:
+                                                                        file['archive_id']
+                                                                            ?.toString(),
+                                                                    initialFile:
+                                                                        file['name']
+                                                                            ?.toString(),
                                                                   ),
                                                                   onDownload: (artifact) {
                                                                     final id =
@@ -5086,15 +5437,30 @@ class _ChatScreenState extends State<ChatScreen> {
                                                             ],
                                                           ),
                                                         ),
-                                                        if ((isSelected || index == lastAssistantIndex) &&
-                                                            msg.content.trim().isNotEmpty)
-                                                          _messageActions(msg, index, selected: isSelected),
-                                                        if (!isUser && !(_isLoading && isLastAssistant))
+                                                        if ((isSelected ||
+                                                                index ==
+                                                                    lastAssistantIndex) &&
+                                                            msg.content
+                                                                .trim()
+                                                                .isNotEmpty)
+                                                          _messageActions(
+                                                            msg,
+                                                            index,
+                                                            selected:
+                                                                isSelected,
+                                                          ),
+                                                        if (!isUser &&
+                                                            !(_isLoading &&
+                                                                isLastAssistant))
                                                           _codeActions(
-                                                            msg, index,
-                                                            showQuickActions: index == lastAssistantIndex &&
+                                                            msg,
+                                                            index,
+                                                            showQuickActions:
+                                                                index ==
+                                                                    lastAssistantIndex &&
                                                                 !_isLoading &&
-                                                                _failedAssistantMessageId != msg.id,
+                                                                _failedAssistantMessageId !=
+                                                                    msg.id,
                                                           ),
                                                         if (!isUser)
                                                           const SizedBox(
@@ -5123,7 +5489,10 @@ class _ChatScreenState extends State<ChatScreen> {
                                       if (!startsDay) return bubble;
                                       return Column(
                                         key: ValueKey('message-day-${msg.id}'),
-                                        children: [_messageDate(msg.timestamp, today), bubble],
+                                        children: [
+                                          _messageDate(msg.timestamp, today),
+                                          bubble,
+                                        ],
                                       );
                                     },
                                   ),
@@ -5159,23 +5528,24 @@ class _ChatScreenState extends State<ChatScreen> {
                         left: 0,
                         right: 0,
                         bottom: 0,
-                        child: NotificationListener<SizeChangedLayoutNotification>(
-                          onNotification: (_) {
-                            _measureComposer();
-                            return false;
-                          },
-                          child: SizeChangedLayoutNotifier(
-                            key: _composerLayoutKey,
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (_attachments.isNotEmpty)
-                                  _buildAttachmentTray(context),
-                                _buildComposerOverlay(context),
-                              ],
+                        child:
+                            NotificationListener<SizeChangedLayoutNotification>(
+                              onNotification: (_) {
+                                _measureComposer();
+                                return false;
+                              },
+                              child: SizeChangedLayoutNotifier(
+                                key: _composerLayoutKey,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (_attachments.isNotEmpty)
+                                      _buildAttachmentTray(context),
+                                    _buildComposerOverlay(context),
+                                  ],
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
                       ),
                     ],
                   ),
@@ -5246,162 +5616,176 @@ class _ChatScreenState extends State<ChatScreen> {
                         final compactHeader = headerConstraints.maxWidth < 410;
                         return Row(
                           children: [
-                        // O acesso ao histórico permanece visível, como no layout original.
-                        // O Builder garante que o botão encontre o Scaffold que contém o drawer.
-                        if (widget.oficinaKind != null)
-                          GamaFloatingControl(
-                            child: IconButton(
-                              tooltip: 'Voltar à Oficina',
-                              icon: const Icon(Icons.arrow_back_rounded),
-                              onPressed: () {
-                                if (Navigator.of(context).canPop()) {
-                                  Navigator.of(context).pop();
-                                } else {
-                                  Navigator.of(context).push(
-                                    GamaPageRoute<void>(
-                                      builder: (_) => const OficinaScreen(),
+                            // O acesso ao histórico permanece visível, como no layout original.
+                            // O Builder garante que o botão encontre o Scaffold que contém o drawer.
+                            if (widget.oficinaKind != null)
+                              GamaFloatingControl(
+                                child: IconButton(
+                                  tooltip: 'Voltar à Oficina',
+                                  icon: const Icon(Icons.arrow_back_rounded),
+                                  onPressed: () {
+                                    if (Navigator.of(context).canPop()) {
+                                      Navigator.of(context).pop();
+                                    } else {
+                                      Navigator.of(context).push(
+                                        GamaPageRoute<void>(
+                                          builder: (_) => const OficinaScreen(),
+                                        ),
+                                      );
+                                    }
+                                  },
+                                ),
+                              )
+                            else if (!isWideDesktop)
+                              GamaFloatingControl(
+                                child: Builder(
+                                  builder: (drawerContext) => IconButton(
+                                    tooltip: 'Abrir conversas',
+                                    icon: const Icon(
+                                      Icons.menu_rounded,
+                                      size: 21,
                                     ),
-                                  );
-                                }
-                              },
+                                    onPressed: () =>
+                                        Scaffold.of(drawerContext).openDrawer(),
+                                  ),
+                                ),
+                              ),
+                            if (!isWideDesktop) const SizedBox(width: 7),
+                            // Título breve da conversa: atualiza quando a IA
+                            // renomeia o histórico, sem uma AppBar pesada.
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                child: _buildConversationHeading(context),
+                              ),
                             ),
-                          )
-                        else if (!isWideDesktop)
-                          GamaFloatingControl(
-                            child: Builder(
-                              builder: (drawerContext) => IconButton(
-                                tooltip: 'Abrir conversas',
-                                icon: const Icon(Icons.menu_rounded, size: 21),
-                                onPressed: () =>
-                                    Scaffold.of(drawerContext).openDrawer(),
+                            if (widget.oficinaKind == null)
+                              _buildModeFloatingControl(
+                                context,
+                                compact: compactHeader,
+                              ),
+                            const SizedBox(width: 7),
+                            GamaFloatingControl(
+                              child: PopupMenuButton<String>(
+                                tooltip: 'Mais opções',
+                                icon: const Icon(
+                                  Icons.more_vert_rounded,
+                                  size: 24,
+                                ),
+                                onSelected: (action) async {
+                                  switch (action) {
+                                    case 'history':
+                                      Scaffold.of(context).openDrawer();
+                                      break;
+                                    case 'voice':
+                                      await _openVoiceMode();
+                                      break;
+                                    case 'stop':
+                                      _stopGeneration();
+                                      break;
+                                    case 'settings':
+                                      Navigator.push(
+                                        context,
+                                        GamaPageRoute(
+                                          builder: (_) =>
+                                              const SettingsScreen(),
+                                        ),
+                                      );
+                                      break;
+                                    case 'clear':
+                                      _clearCurrentConversation();
+                                      break;
+                                    case 'export':
+                                      await _exportConversation();
+                                      break;
+                                    case 'share_chat':
+                                      await _shareConversation(context);
+                                      break;
+                                  }
+                                },
+                                itemBuilder: (context) => [
+                                  if (!isWideDesktop)
+                                    const PopupMenuItem(
+                                      value: 'history',
+                                      child: ListTile(
+                                        dense: true,
+                                        leading: Icon(Icons.menu_rounded),
+                                        title: Text('Conversas e histórico'),
+                                        contentPadding: EdgeInsets.zero,
+                                      ),
+                                    ),
+                                  if (widget.oficinaKind == null)
+                                    PopupMenuItem(
+                                      value: 'voice',
+                                      child: ListTile(
+                                        dense: true,
+                                        leading: Icon(
+                                          _voiceConversationMode
+                                              ? Icons.headset_mic_rounded
+                                              : Icons.headset_rounded,
+                                        ),
+                                        title: Text(
+                                          _voiceConversationMode
+                                              ? 'Interromper conversa por voz'
+                                              : 'Iniciar conversa por voz',
+                                        ),
+                                        contentPadding: EdgeInsets.zero,
+                                      ),
+                                    ),
+                                  if (_isLoading || _isSpeaking)
+                                    const PopupMenuItem(
+                                      value: 'stop',
+                                      child: ListTile(
+                                        dense: true,
+                                        leading: Icon(Icons.stop_rounded),
+                                        title: Text('Parar geração/áudio'),
+                                        contentPadding: EdgeInsets.zero,
+                                      ),
+                                    ),
+                                  const PopupMenuItem(
+                                    value: 'export',
+                                    child: ListTile(
+                                      dense: true,
+                                      leading: Icon(Icons.download_outlined),
+                                      title: Text('Exportar conversa'),
+                                      contentPadding: EdgeInsets.zero,
+                                    ),
+                                  ),
+                                  const PopupMenuItem(
+                                    value: 'share_chat',
+                                    child: ListTile(
+                                      dense: true,
+                                      leading: Icon(Icons.share_outlined),
+                                      title: Text('Compartilhar conversa'),
+                                      contentPadding: EdgeInsets.zero,
+                                    ),
+                                  ),
+                                  const PopupMenuItem(
+                                    value: 'settings',
+                                    child: ListTile(
+                                      dense: true,
+                                      leading: Icon(Icons.settings_outlined),
+                                      title: Text('Configurações'),
+                                      contentPadding: EdgeInsets.zero,
+                                    ),
+                                  ),
+                                  const PopupMenuDivider(),
+                                  const PopupMenuItem(
+                                    value: 'clear',
+                                    child: ListTile(
+                                      dense: true,
+                                      leading: Icon(
+                                        Icons.delete_outline_rounded,
+                                      ),
+                                      title: Text('Limpar conversa'),
+                                      contentPadding: EdgeInsets.zero,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                          ),
-                        if (!isWideDesktop) const SizedBox(width: 7),
-                        // Título breve da conversa: atualiza quando a IA
-                        // renomeia o histórico, sem uma AppBar pesada.
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            child: _buildConversationHeading(context),
-                          ),
-                        ),
-                        if (widget.oficinaKind == null)
-                          _buildModeFloatingControl(context, compact: compactHeader),
-                        const SizedBox(width: 7),
-                        GamaFloatingControl(
-                          child: PopupMenuButton<String>(
-                            tooltip: 'Mais opções',
-                            icon: const Icon(Icons.more_vert_rounded, size: 24),
-                            onSelected: (action) async {
-                              switch (action) {
-                                case 'history':
-                                  Scaffold.of(context).openDrawer();
-                                  break;
-                                case 'voice':
-                                  await _openVoiceMode();
-                                  break;
-                                case 'stop':
-                                  _stopGeneration();
-                                  break;
-                                case 'settings':
-                                  Navigator.push(
-                                    context,
-                                    GamaPageRoute(
-                                      builder: (_) => const SettingsScreen(),
-                                    ),
-                                  );
-                                  break;
-                                case 'clear':
-                                  _clearCurrentConversation();
-                                  break;
-                                case 'export':
-                                  await _exportConversation();
-                                  break;
-                                case 'share_chat':
-                                  await _shareConversation(context);
-                                  break;
-                              }
-                            },
-                            itemBuilder: (context) => [
-                              if (!isWideDesktop)
-                                const PopupMenuItem(
-                                  value: 'history',
-                                  child: ListTile(
-                                    dense: true,
-                                    leading: Icon(Icons.menu_rounded),
-                                    title: Text('Conversas e histórico'),
-                                    contentPadding: EdgeInsets.zero,
-                                  ),
-                                ),
-                              if (widget.oficinaKind == null)
-                                PopupMenuItem(
-                                  value: 'voice',
-                                  child: ListTile(
-                                    dense: true,
-                                    leading: Icon(
-                                      _voiceConversationMode
-                                          ? Icons.headset_mic_rounded
-                                          : Icons.headset_rounded,
-                                    ),
-                                    title: Text(
-                                      _voiceConversationMode
-                                          ? 'Interromper conversa por voz'
-                                          : 'Iniciar conversa por voz',
-                                    ),
-                                    contentPadding: EdgeInsets.zero,
-                                  ),
-                                ),
-                              if (_isLoading || _isSpeaking)
-                                const PopupMenuItem(
-                                  value: 'stop',
-                                  child: ListTile(
-                                    dense: true,
-                                    leading: Icon(Icons.stop_rounded),
-                                    title: Text('Parar geração/áudio'),
-                                    contentPadding: EdgeInsets.zero,
-                                  ),
-                                ),
-                              const PopupMenuItem(
-                                value: 'export',
-                                child: ListTile(
-                                  dense: true,
-                                  leading: Icon(Icons.download_outlined),
-                                  title: Text('Exportar conversa'),
-                                  contentPadding: EdgeInsets.zero,
-                                ),
-                              ),
-                              const PopupMenuItem(
-                                value: 'share_chat',
-                                child: ListTile(
-                                  dense: true,
-                                  leading: Icon(Icons.share_outlined),
-                                  title: Text('Compartilhar conversa'),
-                                  contentPadding: EdgeInsets.zero,
-                                ),
-                              ),
-                              const PopupMenuItem(
-                                value: 'settings',
-                                child: ListTile(
-                                  dense: true,
-                                  leading: Icon(Icons.settings_outlined),
-                                  title: Text('Configurações'),
-                                  contentPadding: EdgeInsets.zero,
-                                ),
-                              ),
-                              const PopupMenuDivider(),
-                              const PopupMenuItem(
-                                value: 'clear',
-                                child: ListTile(
-                                  dense: true,
-                                  leading: Icon(Icons.delete_outline_rounded),
-                                  title: Text('Limpar conversa'),
-                                  contentPadding: EdgeInsets.zero,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
                           ],
                         );
                       },
@@ -5580,7 +5964,10 @@ class _UnifiedDiffCard extends StatelessWidget {
             constraints: const BoxConstraints(maxHeight: 360),
             width: double.infinity,
             color: context.gama.surface,
-            child: UnifiedCodeDiffView(content: lines.join('\n'), shrinkWrap: true),
+            child: UnifiedCodeDiffView(
+              content: lines.join('\n'),
+              shrinkWrap: true,
+            ),
           ),
         ],
       ),
@@ -5710,12 +6097,18 @@ class _ActivityTimeline extends StatelessWidget {
 }
 
 class _ImageCreationActions extends StatelessWidget {
+  final bool enabled;
+  final bool canRegenerate;
+  final VoidCallback onImprove;
   final VoidCallback onVary;
   final VoidCallback onEdit;
   final VoidCallback onRegenerate;
   final VoidCallback onViewPrompt;
 
   const _ImageCreationActions({
+    required this.enabled,
+    required this.canRegenerate,
+    required this.onImprove,
     required this.onVary,
     required this.onEdit,
     required this.onRegenerate,
@@ -5728,17 +6121,22 @@ class _ImageCreationActions extends StatelessWidget {
     runSpacing: 2,
     children: [
       TextButton.icon(
-        onPressed: onVary,
+        onPressed: enabled ? onVary : null,
         icon: const Icon(Icons.auto_awesome, size: 16),
         label: const Text('Variar'),
       ),
       TextButton.icon(
-        onPressed: onEdit,
+        onPressed: enabled ? onEdit : null,
         icon: const Icon(Icons.tune_rounded, size: 16),
         label: const Text('Editar'),
       ),
       TextButton.icon(
-        onPressed: onRegenerate,
+        onPressed: enabled ? onImprove : null,
+        icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
+        label: const Text('Melhorar'),
+      ),
+      TextButton.icon(
+        onPressed: enabled && canRegenerate ? onRegenerate : null,
         icon: const Icon(Icons.refresh_rounded, size: 16),
         label: const Text('Regenerar'),
       ),
@@ -5788,20 +6186,33 @@ class _BeforeAfterImageSliderState extends State<_BeforeAfterImageSlider> {
             builder: (context, bounds) => Stack(
               fit: StackFit.expand,
               children: [
-                Image.file(File(widget.beforePath), fit: BoxFit.cover),
+                Image.file(
+                  File(widget.beforePath),
+                  fit: BoxFit.contain,
+                  cacheWidth:
+                      (bounds.maxWidth * MediaQuery.devicePixelRatioOf(context))
+                          .round(),
+                ),
                 ClipRect(
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    widthFactor: _position,
-                    child: SizedBox(
-                      width: bounds.maxWidth,
-                      height: bounds.maxHeight,
-                      child: Image.file(
-                        File(widget.afterPath),
-                        fit: BoxFit.cover,
-                      ),
-                    ),
+                  clipper: _ImageComparisonClipper(_position),
+                  child: Image.file(
+                    File(widget.afterPath),
+                    fit: BoxFit.contain,
+                    cacheWidth:
+                        (bounds.maxWidth *
+                                MediaQuery.devicePixelRatioOf(context))
+                            .round(),
                   ),
+                ),
+                const Positioned(
+                  left: 8,
+                  top: 8,
+                  child: _ComparisonLabel('Depois'),
+                ),
+                const Positioned(
+                  right: 8,
+                  top: 8,
+                  child: _ComparisonLabel('Antes'),
                 ),
                 Positioned(
                   left: bounds.maxWidth * _position - 1,
@@ -5822,63 +6233,107 @@ class _BeforeAfterImageSliderState extends State<_BeforeAfterImageSlider> {
   );
 }
 
-/// Indicador compacto: não ocupa uma tela inteira enquanto a imagem é gerada.
-/// Evita também ShaderMask sobre áreas grandes (inconsistente em alguns GPUs).
+class _ImageComparisonClipper extends CustomClipper<Rect> {
+  final double position;
+  const _ImageComparisonClipper(this.position);
+  @override
+  Rect getClip(Size size) =>
+      Rect.fromLTWH(0, 0, size.width * position, size.height);
+  @override
+  bool shouldReclip(_ImageComparisonClipper oldClipper) =>
+      oldClipper.position != position;
+}
+
+class _ComparisonLabel extends StatelessWidget {
+  final String label;
+  const _ComparisonLabel(this.label);
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: const Color(0xB3000000),
+      borderRadius: BorderRadius.circular(6),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.all(6),
+      child: Text(label, style: const TextStyle(color: Colors.white)),
+    ),
+  );
+}
+
 class _ImageGenerationPlaceholder extends StatelessWidget {
   final String aspectRatio;
-
-  const _ImageGenerationPlaceholder({required this.aspectRatio});
+  final ValueListenable<Duration> clock;
+  final VoidCallback onCancel;
+  const _ImageGenerationPlaceholder({
+    required this.aspectRatio,
+    required this.clock,
+    required this.onCancel,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final parts = aspectRatio.split(':');
+    final ratio = parts.length == 2
+        ? (double.tryParse(parts[0]) ?? 1) / (double.tryParse(parts[1]) ?? 1)
+        : 1.0;
+    final reducedMotion = MediaQuery.of(context).disableAnimations;
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 360),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
-        decoration: BoxDecoration(
-          color: context.gama.surfaceElevated,
-          borderRadius: BorderRadius.circular(15),
-          border: Border.all(color: context.gama.borderSoft),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.auto_awesome_rounded,
-                  color: context.gama.accent,
-                  size: 22,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Criando sua imagem…',
-                    style: TextStyle(
-                      color: context.gama.textPrimary,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
+      constraints: const BoxConstraints(maxWidth: 300),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AspectRatio(
+            aspectRatio: ratio,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: context.gama.surfaceElevated,
+                borderRadius: BorderRadius.circular(15),
+                border: Border.all(color: context.gama.borderSoft),
+              ),
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.auto_awesome_rounded,
+                      color: context.gama.accent,
+                      size: 32,
                     ),
-                  ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Criando sua imagem…',
+                      style: TextStyle(color: context.gama.textPrimary),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      aspectRatio,
+                      style: TextStyle(color: context.gama.textMuted),
+                    ),
+                    const SizedBox(height: 12),
+                    if (!reducedMotion)
+                      const SizedBox(
+                        width: 90,
+                        child: LinearProgressIndicator(minHeight: 3),
+                      ),
+                  ],
                 ),
-                Text(
-                  aspectRatio,
-                  style: TextStyle(color: context.gama.textMuted, fontSize: 12),
-                ),
-              ],
-            ),
-            const SizedBox(height: 13),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: LinearProgressIndicator(
-                minHeight: 3,
-                backgroundColor: context.gama.borderSoft,
-                valueColor: AlwaysStoppedAnimation<Color>(context.gama.accent),
               ),
             ),
-          ],
-        ),
+          ),
+          ValueListenableBuilder<Duration>(
+            valueListenable: clock,
+            builder: (context, elapsed, _) => Text(
+              'Tempo: ${elapsed.inMinutes}:${(elapsed.inSeconds % 60).toString().padLeft(2, '0')}',
+              style: TextStyle(color: context.gama.textMuted),
+            ),
+          ),
+          TextButton.icon(
+            onPressed: onCancel,
+            icon: const Icon(Icons.close_rounded, size: 16),
+            label: const Text('Cancelar'),
+          ),
+        ],
       ),
     );
   }

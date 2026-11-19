@@ -1,6 +1,8 @@
 """Diretor opcional de prompt: aprimora briefings curtos, sem substituir o original."""
 from __future__ import annotations
 import logging
+import sqlite3
+from .usage_ledger import BudgetExceeded, owner, record_usage, reserve_budget, release_budget
 import httpx
 from ..config import settings
 
@@ -26,7 +28,9 @@ async def refine_media_brief(prompt: str, *, kind: str, style: str = "") -> str:
         "Respeite estilos noturno, neon, ilustração, minimalista e qualquer texto "
         "literal ou restrição. Não adicione prefácios, aspas ou instruções. "
     )
+    hold = None
     try:
+        hold = reserve_budget(owner(), category="media_prompt")
         async with httpx.AsyncClient(timeout=14.0) as client:
             response = await client.post(
                 f"{settings.OPENROUTER_BASE_URL}/chat/completions",
@@ -45,13 +49,27 @@ async def refine_media_brief(prompt: str, *, kind: str, style: str = "") -> str:
                 },
             )
             response.raise_for_status()
-            suggestion = str(((response.json().get("choices") or [{}])[0]
+            data = response.json()
+            try:
+                record_usage(owner(), provider="openrouter", category="media_prompt", model=model,
+                             usage=data.get("usage") or {}, generation_id=data.get("id"))
+            except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+                logger.warning("media director usage: %s", type(exc).__name__)
+            suggestion = str(((data.get("choices") or [{}])[0]
                 .get("message") or {}).get("content") or "").strip().strip('"')
             if not suggestion or len(suggestion) > 850:
                 return original
             # O texto original é sempre incluído, para o diretor não apagar
             # detalhes e garantir rastreabilidade do briefing.
-            return f"Briefing original (prioritário): {original}\nDireção visual sugerida: {suggestion}"
+            return f"{original}\n\n{suggestion}"
+    except BudgetExceeded:
+        return original
     except Exception as exc:
         logger.warning("media prompt director fallback: %s", type(exc).__name__)
         return original
+    finally:
+        if hold:
+            try:
+                release_budget(hold)
+            except (OSError, sqlite3.Error, ValueError):
+                logger.warning("media director budget release failed")

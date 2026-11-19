@@ -76,7 +76,7 @@ class ChatComposer extends StatelessWidget {
     this.oficinaKind,
     this.placeholder,
     this.onExitOficina,
-    this.imageAspectRatio = '1:1',
+    this.imageAspectRatio = 'Auto',
     this.imageStyle = 'Automático',
     this.videoDuration = 5,
     this.videoResolution = '480p',
@@ -133,13 +133,19 @@ class ChatComposer extends StatelessWidget {
                   isVideo ? 'Ajustes de vídeo' : 'Ajustes de imagem',
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
-                _MediaOptions(
-                  title: 'Proporção',
-                  options: const ['1:1', '16:9', '9:16'],
-                  selected: ratio,
-                  label: (value) => value,
-                  onSelected: (value) => setSheetState(() => ratio = value),
-                ),
+                if (isVideo)
+                  _MediaOptions(
+                    title: 'Proporção',
+                    options: const ['1:1', '16:9', '9:16'],
+                    selected: ratio,
+                    label: (value) => value,
+                    onSelected: (value) => setSheetState(() => ratio = value),
+                  )
+                else
+                  _ImageRatioOptions(
+                    selected: ratio,
+                    onSelected: (value) => setSheetState(() => ratio = value),
+                  ),
                 if (isVideo) ...[
                   _MediaOptions(
                     title: 'Duração',
@@ -166,7 +172,17 @@ class ChatComposer extends StatelessWidget {
                 ] else
                   _MediaOptions(
                     title: 'Estilo',
-                    options: const ['Automático', 'Foto', 'Ilustração', '3D'],
+                    options: const [
+                      'Automático',
+                      'Foto',
+                      'Ilustração',
+                      '3D',
+                      'Anime',
+                      'Aquarela',
+                      'Pixel art',
+                      'Minimalista',
+                      'Neon/Cyberpunk',
+                    ],
                     selected: style,
                     label: (value) => value,
                     onSelected: (value) => setSheetState(() => style = value),
@@ -267,13 +283,14 @@ class ChatComposer extends StatelessWidget {
                             icon: const Icon(Icons.tune_rounded, size: 18),
                             label: const Text('Ajustes'),
                           ),
-                          Text(
-                            oficinaKind == OficinaKind.video
-                                ? '$videoAspectRatio · ${videoDuration}s · $videoResolution'
-                                : '$imageAspectRatio · $imageStyle',
-                            style: TextStyle(
-                              color: palette.textSecondary,
-                              fontSize: 12,
+                          ActionChip(
+                            onPressed: isLoading
+                                ? null
+                                : () => _showMediaSettings(context),
+                            label: Text(
+                              oficinaKind == OficinaKind.video
+                                  ? '$videoAspectRatio · ${videoDuration}s · $videoResolution'
+                                  : '$imageAspectRatio · $imageStyle',
                             ),
                           ),
                         ],
@@ -387,8 +404,8 @@ class ChatComposer extends StatelessWidget {
                       builder: (context, constraints) {
                         final scaledLabel = MediaQuery.textScalerOf(context)
                             .scale(14);
-                        final compact = constraints.maxWidth < 350 ||
-                            scaledLabel > 17;
+                        final compact =
+                            constraints.maxWidth < 350 || scaledLabel > 17;
                         final actions = <Widget>[
                           IconButton(
                             onPressed: isLoading
@@ -428,9 +445,7 @@ class ChatComposer extends StatelessWidget {
                                 ? palette.accent
                                 : palette.textSecondary,
                             icon: Icon(
-                              isListening
-                                  ? Icons.mic
-                                  : Icons.mic_none_rounded,
+                              isListening ? Icons.mic : Icons.mic_none_rounded,
                               size: 22,
                             ),
                           ),
@@ -439,7 +454,8 @@ class ChatComposer extends StatelessWidget {
                               valueListenable: controller,
                               builder: (context, value, _) {
                                 final canSpeakSend =
-                                    !isLoading && attachmentsReady &&
+                                    !isLoading &&
+                                    attachmentsReady &&
                                     (value.text.trim().isNotEmpty ||
                                         hasAttachments);
                                 return PopupMenuButton<_ComposerVoiceAction>(
@@ -460,11 +476,14 @@ class ChatComposer extends StatelessWidget {
                                   itemBuilder: (context) => [
                                     if (onOpenVoice != null)
                                       const PopupMenuItem(
-                                        value: _ComposerVoiceAction.conversation,
+                                        value:
+                                            _ComposerVoiceAction.conversation,
                                         child: ListTile(
                                           dense: true,
                                           contentPadding: EdgeInsets.zero,
-                                          leading: Icon(Icons.headset_mic_outlined),
+                                          leading: Icon(
+                                            Icons.headset_mic_outlined,
+                                          ),
                                           title: Text('Abrir conversa por voz'),
                                         ),
                                       ),
@@ -475,8 +494,12 @@ class ChatComposer extends StatelessWidget {
                                         child: const ListTile(
                                           dense: true,
                                           contentPadding: EdgeInsets.zero,
-                                          leading: Icon(Icons.graphic_eq_rounded),
-                                          title: Text('Enviar e ouvir resposta'),
+                                          leading: Icon(
+                                            Icons.graphic_eq_rounded,
+                                          ),
+                                          title: Text(
+                                            'Enviar e ouvir resposta',
+                                          ),
                                         ),
                                       ),
                                   ],
@@ -533,7 +556,8 @@ class ChatComposer extends StatelessWidget {
                                       shape: palette.isCyberpunk
                                           ? gamaCyberpunkBorder(cut: 9)
                                           : RoundedRectangleBorder(
-                                              borderRadius: BorderRadius.circular(14),
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
                                             ),
                                       clipBehavior: palette.isCyberpunk
                                           ? Clip.antiAlias
@@ -578,8 +602,8 @@ class ChatComposer extends StatelessWidget {
                                               color: isLoading
                                                   ? palette.textPrimary
                                                   : canSend
-                                                      ? palette.onAccent
-                                                      : palette.textMuted,
+                                                  ? palette.onAccent
+                                                  : palette.textMuted,
                                               size: isLoading ? 22 : 20,
                                             ),
                                           ),
@@ -881,4 +905,94 @@ class _ModeChip extends StatelessWidget {
       ),
     );
   }
+}
+
+class _ImageRatioOptions extends StatelessWidget {
+  final String selected;
+  final ValueChanged<String> onSelected;
+  const _ImageRatioOptions({required this.selected, required this.onSelected});
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 12),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Proporção', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final ratio in const [
+              'Auto',
+              '1:1',
+              '16:9',
+              '9:16',
+              '4:3',
+              '3:4',
+            ])
+              Semantics(
+                selected: selected == ratio,
+                button: true,
+                label: 'Proporção $ratio',
+                child: Material(
+                  color: selected == ratio
+                      ? Theme.of(context).colorScheme.secondaryContainer
+                      : context.gama.surfaceElevated,
+                  borderRadius: BorderRadius.circular(12),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => onSelected(ratio),
+                    child: SizedBox(
+                      width: 78,
+                      height: 88,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: 44,
+                            height: 42,
+                            child: Center(
+                              child: ratio == 'Auto'
+                                  ? const Icon(
+                                      Icons.auto_awesome_rounded,
+                                      size: 24,
+                                    )
+                                  : Container(
+                                      width: ratio == '9:16' || ratio == '3:4'
+                                          ? (ratio == '9:16' ? 22.5 : 30)
+                                          : 40,
+                                      height: ratio == '16:9' || ratio == '4:3'
+                                          ? (ratio == '16:9' ? 22.5 : 30)
+                                          : 40,
+                                      decoration: BoxDecoration(
+                                        border: Border.all(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onSurface,
+                                          width: 1.5,
+                                        ),
+                                        borderRadius: BorderRadius.circular(3),
+                                      ),
+                                    ),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(ratio),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Auto usa a proporção escrita no pedido ou da primeira referência. Até 3 referências por pedido.',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    ),
+  );
 }
