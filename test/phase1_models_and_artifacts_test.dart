@@ -75,7 +75,7 @@ void main() {
         onModeChanged: (_) {},
       )),
     ));
-    await tester.tap(find.byTooltip('Enviar mensagem'));
+    await tester.tap(find.byTooltip('Aguarde os anexos'));
     await tester.pump();
     expect(sends, 0);
     await tester.pumpWidget(const SizedBox.shrink());

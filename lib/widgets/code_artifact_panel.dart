@@ -200,8 +200,9 @@ class _CodeArtifactPanelState extends State<CodeArtifactPanel> {
   );
 
   Widget _files(List<CodeArtifactFile> files, CodeArchive? archive) {
-    if (files.isEmpty)
+    if (files.isEmpty) {
       return const Center(child: Text('Nenhum arquivo disponível.'));
+    }
     final requested = files.indexWhere(
       (file) => file.name == widget.initialFile,
     );

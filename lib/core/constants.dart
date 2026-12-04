@@ -8,7 +8,7 @@ class AppConstants {
       'https://gama-production-592b.up.railway.app';
 
   /// Chave de API do app (enviada em X-API-Key). Defina no build/run:
-  ///   flutter run --dart-define=GAMA_API_KEY=<mesma chave do servidor>
+  ///   `flutter run --dart-define=GAMA_API_KEY=<mesma chave do servidor>`
   /// Não escreva a chave direto no código nem commite.
   static const String apiKey = String.fromEnvironment(
     'GAMA_API_KEY',

@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gama/core/gama_colors.dart';
 import 'package:gama/widgets/message_content.dart';
 
+import 'support/pump_until_visible.dart';
+
 Widget _testApp(Widget child) => MaterialApp(
   theme: ThemeData(extensions: [GamaPalette.dark()]),
   home: Scaffold(body: SingleChildScrollView(child: child)),
@@ -21,9 +23,9 @@ void main() {
       ],
     )));
     expect(find.text('Resultado final'), findsOneWidget);
+    expect(find.text('Carregando imagem…'), findsOneWidget);
     // A checagem de disco é assíncrona, sem File.existsSync na montagem.
-    await tester.pumpAndSettle();
-    expect(find.text('[imagem indisponível]'), findsOneWidget);
+    await pumpUntilVisible(tester, find.text('[imagem indisponível]'));
     expect(tester.takeException(), isNull);
   });
 
@@ -39,12 +41,12 @@ void main() {
     await tester.pumpWidget(_testApp(const MessageContentView(
       content: '', isUser: false, additionalImages: [missing],
     )));
-    await tester.pumpAndSettle();
+    await pumpUntilVisible(tester, find.text('[imagem indisponível]'));
     await tester.pumpWidget(_testApp(const MessageContentView(
       content: '', isUser: false, additionalImages: [second],
     )));
-    await tester.pumpAndSettle();
-    expect(find.text('[imagem indisponível]'), findsOneWidget);
+    expect(find.text('Carregando imagem…'), findsOneWidget);
+    await pumpUntilVisible(tester, find.text('[imagem indisponível]'));
     expect(tester.takeException(), isNull);
   });
 }

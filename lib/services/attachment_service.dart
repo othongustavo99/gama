@@ -233,8 +233,9 @@ class AttachmentService {
         try {
           final summary = await _ingestProjectDocument(path, name, ext);
           final id = summary['project_id']?.toString() ?? '';
-          if (id.isEmpty)
+          if (id.isEmpty) {
             throw Exception('O servidor não retornou o ID do documento.');
+          }
           final typeLabel = ext == '.docx' ? 'DOCX' : 'PDF';
           text =
               '[project_id:$id]\n'
@@ -285,8 +286,9 @@ class AttachmentService {
         try {
           final uploaded = await _uploadVideo(path, name);
           final id = uploaded['artifact_id']?.toString() ?? '';
-          if (id.isEmpty)
+          if (id.isEmpty) {
             throw Exception('O servidor não retornou o ID do vídeo.');
+          }
           return ProcessedAttachment(
             name: name,
             ext: ext,
@@ -343,10 +345,12 @@ class AttachmentService {
       final name = file.name.replaceAll('\\', '/');
       if (name.endsWith('/') ||
           _isSensitiveArchivePath(name) ||
-          _isJunkArchivePath(name))
+          _isJunkArchivePath(name)) {
         continue;
-      if (name.startsWith('/') || name.split('/').any((part) => part == '..'))
+      }
+      if (name.startsWith('/') || name.split('/').any((part) => part == '..')) {
         continue;
+      }
       final ext = p.extension(name).toLowerCase();
       if (!textExts.contains(ext)) {
         buf.writeln('\n(ignorado binário: $name)');
@@ -422,8 +426,9 @@ class AttachmentService {
     };
     if (parts.take(parts.length - 1).any(sensitiveDirs.contains)) return true;
     if (parts.take(parts.length - 1).contains('.docker') &&
-        {'config.json', '.config.json'}.contains(name))
+        {'config.json', '.config.json'}.contains(name)) {
       return true;
+    }
     for (var i = 0; i + 1 < parts.length; i++) {
       if (parts[i] == '.config' && parts[i + 1] == 'gcloud') return true;
     }
@@ -698,21 +703,16 @@ class AttachmentService {
     if (buf.isNotEmpty) buf.writeln();
     buf.writeln('Anexos para análise:');
     for (final a in attachments) {
-      String kind = 'arquivo';
-      if (a.kind == AttachmentKind.zip)
-        kind = 'ZIP';
-      else if (a.kind == AttachmentKind.pdf)
-        kind = 'PDF';
-      else if (a.kind == AttachmentKind.document)
-        kind = 'DOCX';
-      else if (a.kind == AttachmentKind.image)
-        kind = 'imagem';
-      else if (a.kind == AttachmentKind.video)
-        kind = 'vídeo';
-      else if (a.kind == AttachmentKind.audio)
-        kind = 'áudio';
-      else if (a.kind == AttachmentKind.text)
-        kind = 'código';
+      final kind = switch (a.kind) {
+        AttachmentKind.zip => 'ZIP',
+        AttachmentKind.pdf => 'PDF',
+        AttachmentKind.document => 'DOCX',
+        AttachmentKind.image => 'imagem',
+        AttachmentKind.video => 'vídeo',
+        AttachmentKind.audio => 'áudio',
+        AttachmentKind.text => 'código',
+        AttachmentKind.other => 'arquivo',
+      };
       // só metadados — sem contentForModel
       buf.writeln('### ${a.name} ($kind)');
       buf.writeln('[arquivo:${a.ext}|${a.bytes}]');

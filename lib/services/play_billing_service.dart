@@ -23,7 +23,6 @@ class GammaPlayBillingService extends ChangeNotifier {
   final Map<String, String> _planNames = <String, String>{};
   final Map<String, ProductDetails> _products = <String, ProductDetails>{};
 
-  bool _initialized = false;
   bool loading = false;
   bool checkoutAvailable = false;
   bool purchasePending = false;
@@ -39,8 +38,7 @@ class GammaPlayBillingService extends ChangeNotifier {
   };
 
   Future<void> initialize() async {
-    if (_initialized || !supported) return;
-    _initialized = true;
+    if (_subscription != null || !supported) return;
     // Escutar antes de consultar o catálogo: eventos podem chegar depois que
     // o aplicativo retorna da Google Play ou é reaberto.
     _subscription = _store.purchaseStream.listen(
@@ -202,7 +200,9 @@ class GammaPlayBillingService extends ChangeNotifier {
         continue;
       }
       if (purchase.status != PurchaseStatus.purchased &&
-          purchase.status != PurchaseStatus.restored) continue;
+          purchase.status != PurchaseStatus.restored) {
+        continue;
+      }
       final token = purchase.verificationData.serverVerificationData;
       if (token.isEmpty || !_processing.add(token)) continue;
       try {

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gama/services/settings_service.dart';
@@ -15,8 +14,6 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('ChatComposer: envio no Windows', () {
-    setUp(() => debugDefaultTargetPlatformOverride = TargetPlatform.windows);
-    tearDown(() => debugDefaultTargetPlatformOverride = null);
 
     testWidgets('Enter chama envio com texto; Shift+Enter nao envia', (tester) async {
       var enviados = 0;
@@ -48,7 +45,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       focusNode.dispose();
       controller.dispose();
-    });
+    }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
 
     testWidgets('botao e Enter numerico acionam o mesmo envio', (tester) async {
       var enviados = 0;
@@ -71,13 +68,15 @@ void main() {
       expect(enviados, 1);
       await tester.tap(find.byType(TextField));
       await tester.pump();
-      await tester.sendKeyEvent(LogicalKeyboardKey.numpadEnter);
+      // O simulador Windows do flutter_test não mapeia o Enter numérico.
+      // A plataforma do composer continua Windows durante o teste.
+      await tester.sendKeyEvent(LogicalKeyboardKey.numpadEnter, platform: 'android');
       await tester.pump();
       expect(enviados, 2);
       await tester.pumpWidget(const SizedBox.shrink());
       focusNode.dispose();
       controller.dispose();
-    });
+    }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
   });
 
   group('ChatComposer', () {

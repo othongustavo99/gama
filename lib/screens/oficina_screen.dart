@@ -266,7 +266,7 @@ class _OficinaScreenState extends State<OficinaScreen> {
                                           ListView.separated(
                                             scrollDirection: Axis.horizontal,
                                             itemCount: recent.length,
-                                            separatorBuilder: (_, __) =>
+                                            separatorBuilder: (_, _) =>
                                                 const SizedBox(width: 12),
                                             itemBuilder: (context, index) {
                                               final conversation =
@@ -695,7 +695,7 @@ class _RecentCreation extends StatelessWidget {
                       ? Image.file(
                           file,
                           fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) =>
+                          errorBuilder: (_, _, _) =>
                               _RecentFallback(kind: kind, color: color),
                         )
                       : _RecentFallback(kind: kind, color: color),

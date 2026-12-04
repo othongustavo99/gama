@@ -956,7 +956,7 @@ class _ProfileAvatar extends StatelessWidget {
               width: size,
               height: size,
               fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => Text(
+              errorBuilder: (_, _, _) => Text(
                 letter,
                 style: TextStyle(
                   color: context.gama.accent,

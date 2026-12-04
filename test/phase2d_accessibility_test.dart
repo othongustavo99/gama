@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -129,8 +128,6 @@ void main() {
 
   testWidgets('Enter envia e Shift+Enter continua disponível no Windows',
       (tester) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final controller = TextEditingController(text: 'Mensagem no PC');
     final focus = FocusNode();
     var sent = 0;
@@ -159,5 +156,5 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     focus.dispose();
     controller.dispose();
-  });
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
 }

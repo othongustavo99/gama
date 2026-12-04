@@ -10,6 +10,8 @@ import 'package:gama/utils/local_file_metadata.dart';
 import 'package:gama/widgets/gama_library_image_tile.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/pump_until_visible.dart';
+
 void main() {
   final entries = <Map<String, dynamic>>[
     {'name': 'B.zip', 'at': '2026-11-09T12:00:00', 'bytes': 10, 'kind': 'zip'},
@@ -70,7 +72,7 @@ void main() {
     });
     await SettingsService.instance.init();
     await tester.pumpWidget(const MaterialApp(home: LibraryScreen()));
-    await tester.pumpAndSettle();
+    await pumpUntilVisible(tester, find.text('3 arquivos'));
     expect(find.text('Biblioteca'), findsOneWidget);
     expect(find.text('Atividades e recuperações'), findsOneWidget);
     await tester.tap(find.byKey(const Key('library-sort-menu')));
@@ -97,7 +99,7 @@ void main() {
     });
     await SettingsService.instance.init();
     await tester.pumpWidget(const MaterialApp(home: LibraryScreen()));
-    await tester.pumpAndSettle();
+    await pumpUntilVisible(tester, find.text('3 arquivos'));
     await tester.tap(find.byTooltip('Selecionar arquivos'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('B.zip'));

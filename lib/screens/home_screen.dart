@@ -179,7 +179,7 @@ class _HomeScreenState extends State<HomeScreen> {
             onNewChat: _newConversation,
             onSelectConversation: (id) async {
               await _service.selectConversation(id);
-              if (mounted && !desktopSidebar) Navigator.pop(context);
+              if (context.mounted && !desktopSidebar) Navigator.pop(context);
             },
             onOpenLibrary: () {
               if (!desktopSidebar) Navigator.pop(context);

@@ -394,7 +394,9 @@ class ConversationService extends ChangeNotifier {
     if (!ownsScope(scope)) return;
     final state = _deletionsBox.get(id);
     if (state == -1 && !_conversationsBox.containsKey(id) &&
-        !_drafts.containsKey(id)) return;
+        !_drafts.containsKey(id)) {
+      return;
+    }
     _conversationDeleteTimers.remove(id)?.cancel();
     // O índice já pode conter o ID enquanto o servidor ainda limpa o arquivo.
     // Só a confirmação do DELETE encerra uma exclusão iniciada neste aparelho.

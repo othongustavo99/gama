@@ -43,7 +43,7 @@ class GamaLibraryImageTile extends StatelessWidget {
             fit: BoxFit.cover,
             cacheWidth: cacheWidth,
             semanticLabel: name,
-            errorBuilder: (_, __, ___) => _UnavailableImage(name: name),
+            errorBuilder: (_, _, _) => _UnavailableImage(name: name),
           )
         : _UnavailableImage(name: name);
 

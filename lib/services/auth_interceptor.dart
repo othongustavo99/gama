@@ -13,7 +13,7 @@ import '../utils/error_logger.dart';
 /// GAMA_REQUIRE_AUTH=1, o backend deriva a identidade do Bearer Google validado.
 /// Sessões convidadas não autenticam em endpoints protegidos nesse modo.
 class GammaAuthInterceptor extends Interceptor {
-  GammaAuthInterceptor({required Dio client}) : _client = client;
+  GammaAuthInterceptor({required this._client});
 
   final Dio _client;
   static const _retryKey = 'gamaAuthRefreshRetried';

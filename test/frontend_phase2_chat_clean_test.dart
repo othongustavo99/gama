@@ -116,7 +116,7 @@ void main() {
     final speakMenu = tester.widget<PopupMenuItem>(
       find.ancestor(
         of: find.text('Enviar e ouvir resposta'),
-        matching: find.byType(PopupMenuItem),
+        matching: find.byWidgetPredicate((widget) => widget is PopupMenuItem),
       ).first,
     );
     expect(speakMenu.enabled, isFalse);

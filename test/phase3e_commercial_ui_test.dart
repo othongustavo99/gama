@@ -60,7 +60,7 @@ void main() {
       loadAccount: () async => CommercialAccount.fromJson(_payload()),
     )));
     await tester.pumpAndSettle();
-    expect(find.text('Meu plano e consumo'), findsOneWidget);
+    expect(find.text('PLANO ATUAL'), findsOneWidget);
     expect(find.text('Pro'), findsOneWidget);
     expect(find.text('Franquias de teste — aplicação desativada'), findsOneWidget);
     expect(find.textContaining('sem bloqueio'), findsWidgets);
@@ -78,7 +78,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Franquias de teste ativas'), findsOneWidget);
     expect(find.text('131 restantes hoje'), findsOneWidget);
-    expect(find.byType(LinearProgressIndicator), findsNWidgets(4));
+    for (final feature in ['Conversas', 'Imagens', 'Vídeos', 'Arquivos ZIP e PDF']) {
+      await tester.scrollUntilVisible(find.text(feature), 100);
+      final card = find.ancestor(of: find.text(feature), matching: find.byType(Container)).first;
+      expect(find.descendant(of: card, matching: find.byType(LinearProgressIndicator)), findsOneWidget);
+    }
     expect(tester.takeException(), isNull);
   });
 

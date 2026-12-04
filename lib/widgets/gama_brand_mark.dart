@@ -34,7 +34,7 @@ class GamaBrandMark extends StatelessWidget {
             'assets/images/image3.png',
             fit: BoxFit.contain,
             excludeFromSemantics: true,
-            errorBuilder: (_, __, ___) => const Icon(
+            errorBuilder: (_, _, _) => const Icon(
               Icons.auto_awesome_rounded,
               color: Colors.white,
             ),

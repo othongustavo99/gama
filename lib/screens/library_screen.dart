@@ -86,7 +86,7 @@ class LibraryScreen extends StatefulWidget {
       'bytes': effectiveBytes,
       'path': savedPath,
       'at': DateTime.now().toIso8601String(),
-      if (conversationId != null) 'conversationId': conversationId,
+      'conversationId': ?conversationId,
     });
     // Não descartar os metadados mais antigos (nem deixar arquivos órfãos).
     await prefs.setString(LocalAccountScope.current().libraryPrefsKey, jsonEncode(list));
@@ -221,7 +221,7 @@ class LibraryScreen extends StatefulWidget {
                     child: Image.file(
                       file,
                       fit: BoxFit.contain,
-                      errorBuilder: (_, __, ___) => Padding(
+                      errorBuilder: (_, _, _) => Padding(
                         padding: EdgeInsets.all(24),
                         child: Text(
                           'Não foi possível carregar a imagem',
@@ -404,7 +404,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
       explanation: 'Remover “$name” da Biblioteca e excluir sua cópia local? '
           'A conversa de origem não será apagada.',
       action: 'Remover',
-    )) return;
+    )) {
+      return;
+    }
     if (!mounted) return;
     setState(() => _busy = true);
     try {
@@ -741,7 +743,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         : ListView.separated(
                             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                             itemCount: filtered.length,
-                            separatorBuilder: (_, __) => const SizedBox(height: 8),
+                            separatorBuilder: (_, _) => const SizedBox(height: 8),
                             itemBuilder: (context, index) {
                               final entry = filtered[index];
                               final kind = entry['kind']?.toString() ?? '';

@@ -2,9 +2,8 @@ import 'package:flutter/material.dart';
 
 /// Transição curta e consistente; não anima com redução de movimento ativada.
 class GamaPageRoute<T> extends PageRouteBuilder<T> {
-  GamaPageRoute({required WidgetBuilder builder, RouteSettings? settings})
+  GamaPageRoute({required WidgetBuilder builder, super.settings})
     : super(
-        settings: settings,
         pageBuilder: (context, animation, secondaryAnimation) =>
             builder(context),
         transitionDuration: const Duration(milliseconds: 260),

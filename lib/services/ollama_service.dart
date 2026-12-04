@@ -402,8 +402,8 @@ class OllamaService {
           'auto_memory': pluginFlags['memory'] ?? true,
           'plugins': pluginFlags,
           'voice_mode': voiceMode,
-          if (chatMode != null) 'chat_mode': chatMode,
-          if (locationContext != null) 'location_context': locationContext,
+          'chat_mode': ?chatMode,
+          'location_context': ?locationContext,
           if (chatMode == 'oficina_imagem' && imageAspectRatio != null)
             'image_aspect_ratio': imageAspectRatio,
           if (chatMode == 'oficina_imagem' && imageStyle != null)

@@ -66,7 +66,7 @@ class MemoryService {
     return _client;
   }
 
-  /// Após login Google: mescla memória de ids legados (google_<numeric>)
+  /// Após login Google: mescla memória de ids legados (`google_<numeric>`)
   /// na chave estável google_email_*.
   /// Tenta todas as origens conhecidas e não falha o app se o endpoint
   /// ainda não existir ou a rede cair.

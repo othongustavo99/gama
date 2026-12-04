@@ -13,7 +13,7 @@ class GamaUserTextScaler extends TextScaler {
 
   // Compatibilidade com componentes Flutter que ainda consultam este getter.
   @override
-  double get textScaleFactor => system.textScaleFactor * preference;
+  double get textScaleFactor => scale(14) / 14;
 
   @override
   bool operator ==(Object other) =>

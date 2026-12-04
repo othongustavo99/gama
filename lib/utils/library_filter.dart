@@ -54,7 +54,9 @@ List<Map<String, dynamic>> filterLibraryItems(
   final needle = _normalizeLibraryQuery(query);
   return items.where((item) {
     if (category != LibraryCategory.all &&
-        categoryForLibraryItem(item) != category) return false;
+        categoryForLibraryItem(item) != category) {
+      return false;
+    }
     if (needle.isEmpty) return true;
     final searchable = _normalizeLibraryQuery(
       '${item['name'] ?? ''} ${item['kind'] ?? ''}',

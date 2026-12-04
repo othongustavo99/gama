@@ -202,8 +202,9 @@ class ChatComposer extends StatelessWidget {
     if (isVideo) {
       if (ratio != videoAspectRatio) onVideoAspectRatioChanged?.call(ratio);
       if (duration != videoDuration) onVideoDurationChanged?.call(duration);
-      if (resolution != videoResolution)
+      if (resolution != videoResolution) {
         onVideoResolutionChanged?.call(resolution);
+      }
       if (audio != videoGenerateAudio) onVideoGenerateAudioChanged?.call(audio);
     } else {
       if (ratio != imageAspectRatio) onImageAspectRatioChanged?.call(ratio);

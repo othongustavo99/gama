@@ -14,7 +14,7 @@ void main() {
       home: const PlaySubscriptionScreen(),
     ));
     await tester.pumpAndSettle();
-    expect(find.text('Assinaturas Gamma'), findsOneWidget);
+    expect(find.text('Escolha seu plano'), findsOneWidget);
     expect(find.textContaining('somente no Android'), findsOneWidget);
     final restore = tester.widget<OutlinedButton>(
       find.widgetWithText(OutlinedButton, 'Restaurar compras'),

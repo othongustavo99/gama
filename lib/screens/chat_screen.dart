@@ -325,7 +325,6 @@ class _ChatScreenState extends State<ChatScreen> {
 
   GamaMode _mode = GamaMode.programar;
   bool _speakNextReply = false;
-  bool _ttsEarlyStarted = false;
   StreamingSpeechSession? _liveSpeech;
   final List<Future<void>> _pendingGeneratedImages = <Future<void>>[];
   bool _isSpeaking = false;
@@ -344,7 +343,6 @@ class _ChatScreenState extends State<ChatScreen> {
   // conforme cada trecho de áudio começa a tocar.
   bool _voiceResponsePending = false;
   String _voiceResponseBuffer = '';
-  String? _textBeforeMic;
 
   @override
   void initState() {
@@ -387,8 +385,9 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!mounted ||
         _controller.text.isNotEmpty ||
         draft == null ||
-        draft.isEmpty)
+        draft.isEmpty) {
       return;
+    }
     _restoringDraft = true;
     _controller.value = TextEditingValue(
       text: draft,
@@ -771,7 +770,7 @@ class _ChatScreenState extends State<ChatScreen> {
   /// Um tick do contador reconstrói somente este pequeno indicador.
   Widget _timedStreamStatus() => ValueListenableBuilder<Duration>(
     valueListenable: _generationClock,
-    builder: (context, _, __) => ChatStatusIndicator(label: _streamStatusLabel),
+    builder: (context, _, _) => ChatStatusIndicator(label: _streamStatusLabel),
   );
 
   String get _elapsedLabel {
@@ -923,85 +922,14 @@ class _ChatScreenState extends State<ChatScreen> {
         !_voiceConversationMode ||
         _isLoading ||
         _micArmed ||
-        _voiceMutedByUser)
+        _voiceMutedByUser) {
       return;
+    }
     try {
       await _toggleListen();
     } catch (error, stack) {
       logSwallowed(error, stack);
     }
-  }
-
-  Widget _sourceChips(String messageId) {
-    final sources =
-        _sourcesByMessageId[messageId] ?? const <Map<String, dynamic>>[];
-    if (sources.isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(top: 10),
-      child: Container(
-        decoration: BoxDecoration(
-          color: context.gama.surfaceCard,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: context.gama.borderSoft),
-        ),
-        child: Theme(
-          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-          child: ExpansionTile(
-            leading: Icon(Icons.travel_explore, color: context.gama.accent),
-            title: Text(
-              'Fontes (${sources.length})',
-              style: TextStyle(
-                color: context.gama.textSecondary,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            tilePadding: const EdgeInsets.symmetric(horizontal: 12),
-            childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-            children: sources.take(8).map((source) {
-              final rawUrl = (source['url'] ?? source['link'] ?? '')
-                  .toString()
-                  .trim();
-              final uri = Uri.tryParse(rawUrl);
-              final domain = uri != null && uri.host.isNotEmpty
-                  ? uri.host.replaceFirst(RegExp(r'^www\.'), '')
-                  : (source['source'] ?? source['title'] ?? 'Fonte').toString();
-              final title = (source['title'] ?? domain).toString();
-              final canOpen =
-                  rawUrl.startsWith('http://') || rawUrl.startsWith('https://');
-              return ListTile(
-                dense: true,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                leading: _SourceFavicon(uri: uri),
-                title: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: context.gama.textPrimary,
-                    fontSize: 13,
-                  ),
-                ),
-                subtitle: Text(
-                  domain,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: context.gama.textMuted, fontSize: 12),
-                ),
-                trailing: canOpen
-                    ? Icon(
-                        Icons.open_in_new,
-                        size: 16,
-                        color: context.gama.textMuted,
-                      )
-                    : null,
-                onTap: canOpen ? () => _openLink(rawUrl) : null,
-              );
-            }).toList(),
-          ),
-        ),
-      ),
-    );
   }
 
   String _citationMarkdown(String messageId, String content) {
@@ -1050,7 +978,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 child: Image.file(
                   File(path),
                   fit: BoxFit.contain,
-                  errorBuilder: (_, __, ___) =>
+                  errorBuilder: (_, _, _) =>
                       const Text('Não foi possível abrir esta imagem.'),
                 ),
               ),
@@ -1227,14 +1155,16 @@ class _ChatScreenState extends State<ChatScreen> {
 
     Future<void> listen() async {
       await _speech.listen(
-        localeId: 'pt_BR',
-        partialResults: true,
-        cancelOnError: false,
-        listenMode: ListenMode.dictation,
-        listenFor: const Duration(minutes: 30),
-        // O Android pode ignorar valores longos e encerrar por silêncio.
-        // onStatus faz a reabertura automática enquanto _micArmed == true.
-        pauseFor: const Duration(seconds: 2),
+        listenOptions: SpeechListenOptions(
+          localeId: 'pt_BR',
+          partialResults: true,
+          cancelOnError: false,
+          listenMode: ListenMode.dictation,
+          listenFor: const Duration(minutes: 30),
+          // O Android pode ignorar valores longos e encerrar por silêncio.
+          // onStatus faz a reabertura automática enquanto _micArmed == true.
+          pauseFor: const Duration(seconds: 2),
+        ),
         onResult: (result) => _onSpeechResult(result, sessionId),
         onSoundLevelChange: (level) {
           if (!mounted || sessionId != _speechSessionId) return;
@@ -1309,8 +1239,9 @@ class _ChatScreenState extends State<ChatScreen> {
         if (!mounted ||
             !_voiceConversationMode ||
             _isLoading ||
-            _controller.text.trim().isEmpty)
+            _controller.text.trim().isEmpty) {
           return;
+        }
         _speakNextReply = true;
         unawaited(_sendMessage());
       });
@@ -1536,8 +1467,9 @@ class _ChatScreenState extends State<ChatScreen> {
         .whereType<Map>()
         .map((raw) {
           final item = Map<String, dynamic>.from(raw);
-          if (item['kind']?.toString() != AttachmentKind.image.name)
+          if (item['kind']?.toString() != AttachmentKind.image.name) {
             return null;
+          }
           final path = (item['libraryPath'] ?? item['sourcePath'] ?? '')
               .toString();
           if (path.isEmpty) return null;
@@ -1579,8 +1511,9 @@ class _ChatScreenState extends State<ChatScreen> {
   ) async {
     final metadata = _readAttachmentMetadata(message);
     final rawAttachments = metadata?['attachments'];
-    if (rawAttachments is! List || rawAttachments.isEmpty)
+    if (rawAttachments is! List || rawAttachments.isEmpty) {
       return <ProcessedAttachment>[];
+    }
 
     final restored = <ProcessedAttachment>[];
     for (final item in rawAttachments) {
@@ -2176,8 +2109,9 @@ class _ChatScreenState extends State<ChatScreen> {
     );
     if (!mounted ||
         index >= _messages.length ||
-        _messages[index].id != message.id)
+        _messages[index].id != message.id) {
       return;
+    }
     action?.call();
   }
 
@@ -2631,8 +2565,9 @@ class _ChatScreenState extends State<ChatScreen> {
             : SnackBarAction(
                 label: 'Desfazer',
                 onPressed: () async {
-                  if (!mounted || LocalAccountScope.current().key != scope)
+                  if (!mounted || LocalAccountScope.current().key != scope) {
                     return;
+                  }
                   try {
                     await _memory.undo(id);
                     _snack('Alteração na memória desfeita');
@@ -2816,7 +2751,7 @@ class _ChatScreenState extends State<ChatScreen> {
         type: zipOnly ? FileType.custom : FileType.any,
         allowedExtensions: zipOnly ? const ['zip'] : null,
       );
-      if (result == null || result.isEmpty) return;
+      if (result.isEmpty) return;
       // Processa sequencialmente para não iniciar vários uploads grandes em
       // paralelo (Android tem memória limitada e o backend também é protegido).
       for (final f in result) {
@@ -2885,12 +2820,6 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  String _buildMessageWithAttachments(String userText) {
-    return AttachmentService.buildMessageBody(userText, _attachments);
-  }
-
-  // imagens nativas → POST /chat images[]; docs → texto no content
-
   /// Comandos locais /memoria — não vão para o modelo.
   Future<bool> _handleSlashCommand(String text) async {
     if (widget.oficinaKind != null) return false;
@@ -2918,6 +2847,7 @@ class _ChatScreenState extends State<ChatScreen> {
         lower == '/memory') {
       try {
         final facts = await _memory.listFacts();
+        if (!mounted) return true;
         if (facts.isEmpty) {
           _snack('Memória vazia');
         } else {
@@ -3145,8 +3075,9 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _retryLastFailedRequest() async {
     if (_isLoading ||
         !_failedRequestRetryable ||
-        _failedAssistantMessageId == null)
+        _failedAssistantMessageId == null) {
       return;
+    }
     final failedId = _failedAssistantMessageId!;
     final failedIndex = _messages.indexWhere((m) => m.id == failedId);
     if (failedIndex < 0) return;
@@ -3560,7 +3491,6 @@ class _ChatScreenState extends State<ChatScreen> {
               _showSpeechProgress(chunk, fraction);
             },
           );
-          _ttsEarlyStarted = true;
         } catch (error, stack) {
           logSwallowed(error, stack);
           _liveSpeech = null;
@@ -3798,7 +3728,6 @@ class _ChatScreenState extends State<ChatScreen> {
           if (_followStream) _scrollToBottom(force: true);
 
           if (_messages.isNotEmpty && _messages.last.isAssistant) {
-            _ttsEarlyStarted = false;
             final responseText = isVoiceReply
                 ? _voiceResponseBuffer
                 : extractGamaImages(_messages.last.content).$1;
@@ -4362,7 +4291,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         width: 56,
                         height: 56,
                         fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => Container(
+                        errorBuilder: (_, _, _) => Container(
                           width: 56,
                           height: 56,
                           color: context.gama.surfaceHover,
@@ -4500,7 +4429,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 widget.conversationId,
                 null,
               );
-              if (mounted) {
+              if (context.mounted) {
                 Navigator.of(context).popUntil((route) => route.isFirst);
               }
             },
@@ -4688,7 +4617,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                       16,
                                       bottomInset,
                                     ),
-                                    cacheExtent: 320,
+                                    scrollCacheExtent: const ScrollCacheExtent.pixels(320),
                                     itemCount: messagePresentation.itemCount,
                                     itemBuilder: (context, listIndex) {
                                       if (messagePresentation.isLoadEarlierRow(
@@ -5309,7 +5238,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                                                 >(
                                                                   valueListenable:
                                                                       _generationClock,
-                                                                  builder: (context, _, __) => _ActivityTimeline(
+                                                                  builder: (context, _, _) => _ActivityTimeline(
                                                                     key: ValueKey(
                                                                       'activity-${msg.id}',
                                                                     ),
@@ -5838,40 +5767,6 @@ class _ChatScreenState extends State<ChatScreen> {
             ],
           );
         },
-      ),
-    );
-  }
-}
-
-class _SourceFavicon extends StatelessWidget {
-  final Uri? uri;
-
-  const _SourceFavicon({required this.uri});
-
-  @override
-  Widget build(BuildContext context) {
-    final host = uri?.host ?? '';
-    final hasHttpScheme = uri?.scheme == 'http' || uri?.scheme == 'https';
-    if (!hasHttpScheme || host.isEmpty || host == 'localhost') {
-      return Icon(
-        Icons.language_rounded,
-        color: context.gama.textMuted,
-        size: 18,
-      );
-    }
-    final favicon = Uri(scheme: 'https', host: host, path: '/favicon.ico');
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(4),
-      child: Image.network(
-        favicon.toString(),
-        width: 20,
-        height: 20,
-        fit: BoxFit.contain,
-        errorBuilder: (_, __, ___) => Icon(
-          Icons.language_rounded,
-          color: context.gama.textMuted,
-          size: 18,
-        ),
       ),
     );
   }
@@ -6425,7 +6320,7 @@ class _TypingDotsState extends State<_TypingDots>
       child: RepaintBoundary(
         child: AnimatedBuilder(
           animation: _c,
-          builder: (_, __) => Row(
+          builder: (_, _) => Row(
             mainAxisSize: MainAxisSize.min,
             children: List.generate(3, (i) {
               final t = (_c.value + i * 0.2) % 1.0;

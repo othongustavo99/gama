@@ -80,8 +80,9 @@ class _WindowsConversationShortcutsState
 
   @override
   Widget build(BuildContext context) {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows)
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) {
       return widget.child;
+    }
     return Shortcuts(
       shortcuts: const {
         SingleActivator(LogicalKeyboardKey.escape): _StopConversationIntent(),

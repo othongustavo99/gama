@@ -18,7 +18,7 @@ void main() {
     test('corta mensagens enormes', () {
       final out = MessageSanitize.forApi('a' * 20000);
       expect(out.length, lessThan(12200));
-      expect(out.contains('cortado'), isTrue);
+      expect(out.contains('omitido'), isTrue);
     });
 
     test('mensagens curtas passam intactas', () {

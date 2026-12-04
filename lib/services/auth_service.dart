@@ -23,7 +23,7 @@ import '../utils/friendly_error.dart';
 ///   GOOGLE_SERVER_CLIENT_ID
 ///   GOOGLE_DESKTOP_CLIENT_ID
 ///
-/// userId gravado pelo IdentityService: google_email_<email-normalizado>.
+/// userId gravado pelo IdentityService: `google_email_<email-normalizado>`.
 /// O backend valida o Bearer e deriva a mesma identidade canônica.
 class AuthService {
   AuthService._();
@@ -95,7 +95,9 @@ class AuthService {
   /// Google uma sessão silenciosa atualizada.
   Future<String?> refreshBearerToken() async {
     if (!IdentityService.instance.isLoggedIn ||
-        IdentityService.instance.provider != 'google') return null;
+        IdentityService.instance.provider != 'google') {
+      return null;
+    }
     if (isDesktop) return _refreshDesktopIdToken(force: true);
     try {
       final account = await _google.signInSilently(suppressErrors: false);

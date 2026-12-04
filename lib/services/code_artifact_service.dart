@@ -31,8 +31,9 @@ class CodeArtifactService {
       '/artifacts/${archive.id}/files',
     );
     final files = response.data?['files'];
-    if (files is! List)
+    if (files is! List) {
       throw const FormatException('Índice de arquivos inválido.');
+    }
     return [
       for (final file in files.whereType<Map>())
         if (file['index'] is int &&
@@ -71,8 +72,9 @@ class CodeArtifactService {
       options: Options(responseType: ResponseType.stream),
     );
     final stream = response.data?.stream;
-    if (stream == null)
+    if (stream == null) {
       throw const FormatException('O servidor não enviou o arquivo.');
+    }
     await DownloadService.instance.saveStream(
       stream,
       filename: file.name,

@@ -70,8 +70,10 @@ class _ImagesScreenState extends State<ImagesScreen> {
       });
     } catch (error, stack) {
       logSwallowed(error, stack);
-      if (mounted && revision == _loadRevision) setState(() => _loadError =
+      if (mounted && revision == _loadRevision) {
+        setState(() => _loadError =
           'Não foi possível ler a galeria. Os arquivos continuam preservados.');
+      }
     } finally {
       if (mounted && revision == _loadRevision) {
         setState(() => _loading = false);
@@ -187,8 +189,8 @@ class _ImagesScreenState extends State<ImagesScreen> {
                           onRefresh: _load,
                           child: filtered.isEmpty
                               ? ListView(children: [
-                                  SizedBox(
-                                    height: 250,
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(minHeight: 250),
                                     child: GamaEmptyPanel(
                                       icon: _items.isEmpty
                                           ? Icons.image_outlined

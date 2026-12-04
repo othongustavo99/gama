@@ -409,7 +409,7 @@ class _ManagementTabState extends State<_ManagementTab> {
             Text('Atribuir plano', style: TextStyle(color: g.textPrimary, fontSize: 17, fontWeight: FontWeight.w700)),
             const SizedBox(height: 10),
             DropdownButtonFormField<String>(
-              value: _plan,
+              initialValue: _plan,
               decoration: const InputDecoration(labelText: 'Plano beta'),
               items: const [
                 DropdownMenuItem(value: 'free', child: Text('Free')),

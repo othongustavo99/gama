@@ -58,12 +58,13 @@ class _MemoryScreenState extends State<MemoryScreen> {
       await _showUpdatedWithUndo(fact.id);
     } catch (error, stack) {
       logSwallowed(error, stack);
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Não foi possível atualizar a memória.'),
           ),
         );
+      }
     }
   }
 
@@ -102,10 +103,11 @@ class _MemoryScreenState extends State<MemoryScreen> {
       await _showUpdatedWithUndo(saved.id);
     } catch (error, stack) {
       logSwallowed(error, stack);
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Não foi possível salvar a memória.')),
         );
+      }
     }
   }
 
@@ -149,9 +151,11 @@ class _MemoryScreenState extends State<MemoryScreen> {
       if (mounted) _reload();
     } catch (error, stack) {
       logSwallowed(error, stack);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Não foi possível atualizar a fixação.')),
       );
+      }
     }
   }
 
@@ -191,9 +195,11 @@ class _MemoryScreenState extends State<MemoryScreen> {
       );
     } catch (error, stack) {
       logSwallowed(error, stack);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Não foi possível excluir a memória.')),
       );
+      }
     }
   }
 
@@ -234,9 +240,11 @@ class _MemoryScreenState extends State<MemoryScreen> {
                           _reload();
                         } catch (error, stack) {
                           logSwallowed(error, stack);
-                          if (sheetContext.mounted) ScaffoldMessenger.of(sheetContext).showSnackBar(
+                          if (sheetContext.mounted) {
+                            ScaffoldMessenger.of(sheetContext).showSnackBar(
                             const SnackBar(content: Text('Não foi possível desfazer esta alteração.')),
                           );
+                          }
                         }
                       },
                       child: const Text('Desfazer'),
@@ -250,9 +258,11 @@ class _MemoryScreenState extends State<MemoryScreen> {
       );
     } catch (error, stack) {
       logSwallowed(error, stack);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Não foi possível abrir o histórico.')),
       );
+      }
     }
   }
 
@@ -271,24 +281,27 @@ class _MemoryScreenState extends State<MemoryScreen> {
         child: FutureBuilder<List<MemoryFact>>(
       future: _facts,
       builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done)
+        if (snapshot.connectionState != ConnectionState.done) {
           return const GamaSkeletonList(itemCount: 5);
-        if (snapshot.hasError)
+        }
+        if (snapshot.hasError) {
           return Center(
             child: TextButton(
               onPressed: _reload,
               child: const Text('Falha ao carregar. Tentar novamente'),
             ),
           );
+        }
         final facts = snapshot.data ?? [];
-        if (facts.isEmpty)
+        if (facts.isEmpty) {
           return const Center(child: Text('Ainda não há informações salvas.'));
+        }
         return ListView.separated(
           padding: EdgeInsets.fromLTRB(
             16, MediaQuery.paddingOf(context).top + 86, 16, 16,
           ),
           itemCount: facts.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 8),
+          separatorBuilder: (_, _) => const SizedBox(height: 8),
           itemBuilder: (context, index) {
             final fact = facts[index];
             return Card(

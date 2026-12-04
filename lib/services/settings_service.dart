@@ -80,6 +80,7 @@ class SettingsService extends ChangeNotifier {
   GamaAppearance get appearance {
     _ensureInitialized();
     return switch (_prefs.getString(_keyAppearance)) {
+      'system' => GamaAppearance.system,
       'light' => GamaAppearance.light,
       'dark' => GamaAppearance.dark,
       'cyberpunk' => GamaAppearance.cyberpunk,
@@ -109,7 +110,9 @@ class SettingsService extends ChangeNotifier {
     _ensureInitialized();
     final value = model.trim();
     if (value != AppConstants.modelConversar &&
-        value != AppConstants.modelProgramar) return;
+        value != AppConstants.modelProgramar) {
+      return;
+    }
     await _prefs.setString(_keyModel, value);
     await _prefs.setString(
       _keyMode,

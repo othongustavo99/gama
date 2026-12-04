@@ -99,7 +99,7 @@ class GamaSkeletonList extends StatelessWidget {
   Widget build(BuildContext context) => ListView.separated(
     padding: padding,
     itemCount: itemCount,
-    separatorBuilder: (_, __) => const SizedBox(height: GamaSpace.md),
+    separatorBuilder: (_, _) => const SizedBox(height: GamaSpace.md),
     itemBuilder: (context, index) => Container(
       padding: const EdgeInsets.all(GamaSpace.md),
       decoration: BoxDecoration(
@@ -159,7 +159,7 @@ class GamaSkeletonGrid extends StatelessWidget {
           crossAxisSpacing: GamaSpace.md,
           childAspectRatio: 0.9,
         ),
-        itemBuilder: (_, __) =>
+        itemBuilder: (_, _) =>
             const GamaSkeleton(height: double.infinity, radius: GamaRadius.lg),
       );
     },

@@ -62,7 +62,7 @@ class _VoiceModeScreenState extends State<VoiceModeScreen> {
       _visualLevel += (target - _visualLevel) *
           (target > _visualLevel ? 0.38 : 0.22);
       if ((_visualLevel - target).abs() < 0.008) _visualLevel = target;
-      final snapshot = '${listening}|${widget.isReconnecting?.call()}|'
+      final snapshot = '$listening|${widget.isReconnecting?.call()}|'
           '$speaking|${widget.isPreparingSpeech?.call()}|'
           '${widget.isProcessing()}|${widget.transcript()}';
       if (snapshot != _lastVoiceSnapshot ||
@@ -82,7 +82,7 @@ class _VoiceModeScreenState extends State<VoiceModeScreen> {
   Future<void> _mic() async {
     if (_busy) return;
     setState(() => _busy = true);
-    await HapticFeedback.selectionClick();
+    HapticFeedback.selectionClick().ignore();
     try {
       await widget.onToggleMic();
     } catch (_) {
@@ -101,7 +101,7 @@ class _VoiceModeScreenState extends State<VoiceModeScreen> {
   }
 
   Future<void> _interrupt() async {
-    await HapticFeedback.lightImpact();
+    HapticFeedback.lightImpact().ignore();
     try {
       await widget.onInterrupt();
     } catch (_) {
@@ -298,7 +298,7 @@ class _VoiceModeScreenState extends State<VoiceModeScreen> {
                             icon: Icons.close_rounded,
                             label: 'Encerrar',
                             onTap: () async {
-                              await HapticFeedback.lightImpact();
+                              HapticFeedback.lightImpact().ignore();
                               if (context.mounted) Navigator.of(context).pop();
                             },
                             primary: true,

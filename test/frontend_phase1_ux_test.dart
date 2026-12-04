@@ -49,10 +49,13 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await IdentityService.instance.init();
     await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
+    await tester.scrollUntilVisible(find.text('Conta').hitTestable(), 160);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Conta'));
     await tester.pumpAndSettle();
     expect(find.text('Conta e privacidade'), findsOneWidget);
     expect(find.text('SEUS DADOS'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Solicitar exclusão da conta'), 140);
     expect(find.text('Solicitar exclusão da conta'), findsOneWidget);
     expect(find.text('Digite EXCLUIR para confirmar'), findsNothing);
     expect(tester.takeException(), isNull);

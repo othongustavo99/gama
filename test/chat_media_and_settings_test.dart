@@ -1,6 +1,5 @@
 import 'dart:ui';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gama/models/oficina_kind.dart';
@@ -83,10 +82,13 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
 
     for (final name in ['Aparência', 'Voz', 'Memória', 'Plano', 'Conta']) {
+      await tester.scrollUntilVisible(find.text(name), 140);
       expect(find.text(name), findsOneWidget);
     }
     expect(find.text('Reduzir animações'), findsNothing);
 
+    await tester.scrollUntilVisible(find.text('Aparência').hitTestable(), -140);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Aparência'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Reduzir animações'));
@@ -94,6 +96,8 @@ void main() {
     expect(SettingsService.instance.reduceMotion, isTrue);
 
     await tester.tap(find.byTooltip('Voltar'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Voz').hitTestable(), 120);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Voz'));
     await tester.pumpAndSettle();

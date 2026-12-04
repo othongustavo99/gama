@@ -151,7 +151,7 @@ class _PluginsScreenState extends State<PluginsScreen> {
                   16,
                 ),
                 itemCount: _catalog.length + 1,
-                separatorBuilder: (_, __) => const SizedBox(height: 8),
+                separatorBuilder: (_, _) => const SizedBox(height: 8),
                 itemBuilder: (_, i) {
                   if (i == 0) {
                     return Padding(

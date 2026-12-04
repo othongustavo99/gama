@@ -519,7 +519,9 @@ class ConversationSyncService {
   Future<void> flushConversationDeletes() async {
     final scope = _local.activeScope;
     if (!_local.ownsScope(scope) || _flushingDeletes == scope ||
-        _local.pendingDeleteIds.isEmpty) return;
+        _local.pendingDeleteIds.isEmpty) {
+      return;
+    }
     _flushingDeletes = scope;
     try {
       if (!await _hasGoogleSession() || !_local.ownsScope(scope)) return;
@@ -766,8 +768,9 @@ class ConversationSyncService {
   }
 
   static DateTime _parseDate(dynamic value) {
-    if (value == null)
+    if (value == null) {
       return DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    }
     if (value is int) {
       final v = value > 1000000000000 ? value : value * 1000;
       return DateTime.fromMillisecondsSinceEpoch(v, isUtc: true);

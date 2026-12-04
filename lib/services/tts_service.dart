@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:dio/dio.dart';
@@ -324,7 +323,9 @@ class TtsService {
 
     void reportProgress(double fraction) {
       if (onPlaybackProgress == null || _cancelQueue ||
-          epoch != _playbackEpoch) return;
+          epoch != _playbackEpoch) {
+        return;
+      }
       final next = fraction.clamp(0.0, 0.97).toDouble();
       // Evita notificações redundantes e reconstruções do texto a cada ms.
       if (next - lastFraction < 0.015 && lastFraction >= 0) return;

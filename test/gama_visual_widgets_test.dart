@@ -28,7 +28,7 @@ void main() {
         EmptyState(
           draft: draft,
           attachmentKinds: const [],
-          onSuggestion: (_, __) {},
+          onSuggestion: (_, _) {},
         ),
       ),
     );
@@ -61,7 +61,10 @@ void main() {
     );
     expect(find.text('Texto ditado'), findsOneWidget);
     expect(find.text('Silenciar'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.mic_off_rounded));
+    final mic = find.byIcon(Icons.mic_off_rounded);
+    await tester.ensureVisible(mic);
+    await tester.pump();
+    await tester.tap(mic.hitTestable());
     await tester.pump(const Duration(milliseconds: 160));
     expect(muted, isTrue);
     expect(find.text('Ativar microfone'), findsOneWidget);

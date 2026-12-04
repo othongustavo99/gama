@@ -54,7 +54,9 @@ class _CommercialScreenState extends State<CommercialScreen> {
     try {
       final authorized = await AdminService.instance.checkAccess();
       if (!mounted || IdentityService.instance.userId != identity ||
-          _adminIdentity != identity) return;
+          _adminIdentity != identity) {
+        return;
+      }
       setState(() => _canAdmin = authorized);
     } catch (_) {
       // Não mostramos o painel até o servidor autorizar explicitamente.

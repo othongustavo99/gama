@@ -476,7 +476,7 @@ class MessageContentView extends StatelessWidget {
                     cacheWidth: cacheWidth,
                     fit: BoxFit.contain,
                     gaplessPlayback: true,
-                    errorBuilder: (_, __, ___) => Text(
+                    errorBuilder: (_, _, _) => Text(
                       '[imagem indisponível]',
                       style: TextStyle(color: context.gama.textMuted),
                     ),
@@ -486,7 +486,7 @@ class MessageContentView extends StatelessWidget {
                     cacheWidth: cacheWidth,
                     fit: BoxFit.contain,
                     gaplessPlayback: true,
-                    errorBuilder: (_, __, ___) => Text(
+                    errorBuilder: (_, _, _) => Text(
                       '[imagem indisponível]',
                       style: TextStyle(color: context.gama.textMuted),
                     ),
@@ -1143,7 +1143,7 @@ class _BoundedMarkdownImage extends StatelessWidget {
           fit: BoxFit.contain,
           loadingBuilder: (context, child, progress) =>
               progress == null ? child : status('Carregando imagem…'),
-          errorBuilder: (_, __, ___) =>
+          errorBuilder: (_, _, _) =>
               status('Não foi possível carregar a imagem.'),
         ),
       ),

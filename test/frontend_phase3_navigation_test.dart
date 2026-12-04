@@ -101,6 +101,7 @@ void main() {
     expect(find.textContaining('não exclui suas conversas'), findsOneWidget);
     await tester.tap(find.text('Cancelar'));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Conta e privacidade'), -150);
     expect(find.text('Conta e privacidade'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -108,8 +109,9 @@ void main() {
   testWidgets('ajustes apresentam grupos, recursos e sem seletor de modo',
       (tester) async {
     await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
-    for (final label in ['Experiência', 'Recursos', 'Privacidade',
-      'Aparência', 'Voz', 'Memória', 'Recursos e integrações', 'Plano', 'Conta']) {
+    for (final label in ['Experiência', 'Aparência', 'Voz', 'Memória', 'Recursos',
+      'Recursos e integrações', 'Plano', 'Privacidade', 'Conta']) {
+      await tester.scrollUntilVisible(find.text(label), 150);
       expect(find.text(label), findsOneWidget);
     }
     expect(find.text('Altere o modo na tela principal.'), findsNothing);
