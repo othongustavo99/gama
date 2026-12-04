@@ -10,9 +10,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import threading
 import uuid
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -26,6 +28,10 @@ def _data_dir() -> Path:
 
 
 _lock = threading.Lock()
+
+
+class ConversationDeleted(ValueError):
+    """Uma cópia antiga tentou gravar um ID definitivamente excluído."""
 
 
 def _utc_now() -> str:
@@ -84,6 +90,21 @@ class ConversationStore:
             raise ValueError("id de conversa inválido")
         return self.conversations_dir / f"{safe_id}.json"
 
+    @contextmanager
+    def _deletions(self, *, write: bool = False):
+        # O registro e os arquivos são da mesma conta e do mesmo volume.
+        # O lock SQLite ordena DELETE e PUT mesmo em processos diferentes.
+        with closing(sqlite3.connect(self.conversations_dir / "deletions.sqlite3",
+                                     timeout=15)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS deleted (id TEXT PRIMARY KEY)")
+            if write:
+                db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    def deleted_ids(self) -> set[str]:
+        with self._deletions() as db:
+            return {row[0] for row in db.execute("SELECT id FROM deleted")}
+
     @staticmethod
     def _atomic_json_write(path: Path, data: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -118,8 +139,11 @@ class ConversationStore:
             for item in conversations.values():
                 if isinstance(item, dict) and item.get("id"):
                     target = self._conversation_path(str(item["id"]))
-                    if not target.exists():
-                        self._atomic_json_write(target, item)
+                    with self._deletions(write=True) as db:
+                        if (not target.exists() and not db.execute(
+                            "SELECT 1 FROM deleted WHERE id=?", (item["id"],)
+                        ).fetchone()):
+                            self._atomic_json_write(target, item)
             # Todas as conversas já estão gravadas atomicamente em seus arquivos.
             self.path.unlink(missing_ok=True)
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
@@ -147,9 +171,14 @@ class ConversationStore:
                     continue
         except OSError:
             pass
+        for cid in self.deleted_ids():
+            data["conversations"].pop(cid, None)
         return data
 
     def _read_conversation(self, conversation_id: str) -> Optional[dict]:
+        with self._deletions() as db:
+            if db.execute("SELECT 1 FROM deleted WHERE id=?", (conversation_id,)).fetchone():
+                return None
         try:
             with open(self._conversation_path(conversation_id), "r", encoding="utf-8") as f:
                 item = json.load(f)
@@ -187,7 +216,10 @@ class ConversationStore:
         # edições de mensagem e alterações de metadados.
         item["user_id"] = self.user_id
         item["syncRevision"] = uuid.uuid4().hex
-        self._atomic_json_write(self._conversation_path(item["id"]), item)
+        with self._deletions(write=True) as db:
+            if db.execute("SELECT 1 FROM deleted WHERE id=?", (item["id"],)).fetchone():
+                raise ConversationDeleted("Esta conversa foi excluída")
+            self._atomic_json_write(self._conversation_path(item["id"]), item)
 
     def list_conversations(self, include_messages: bool = True) -> List[dict]:
         with _lock:
@@ -287,9 +319,7 @@ class ConversationStore:
         }
 
         with _lock:
-            data = self._read()
-            convs: Dict[str, Any] = data.get("conversations", {})
-            existing = convs.get(cid)
+            existing = self._read_conversation(cid)
             if existing:
                 deleted = set(existing.get("deletedMessageIds") or [])
                 deleted.update(item.get("deletedMessageIds") or [])
@@ -322,12 +352,6 @@ class ConversationStore:
                     # Clientes antigos não conhecem 'mode'; não apague Oficina.
                     item["mode"] = existing.get("mode")
 
-            convs[cid] = item
-
-            # Não elimine conversas antigas ao chegar a um limite arbitrário.
-            # Apenas DELETE explícito pode remover uma conversa do servidor.
-
-            data["conversations"] = convs
             self._write_conversation(item)
             return item
 
@@ -439,20 +463,21 @@ class ConversationStore:
 
     def delete(self, conversation_id: str) -> bool:
         with _lock:
-            data = self._read()
-            convs = data.get("conversations", {})
-            if conversation_id not in convs:
-                return False
-            del convs[conversation_id]
-            try:
-                self._conversation_path(conversation_id).unlink(missing_ok=True)
-            except OSError:
-                return False
-            data["conversations"] = convs
+            self._mark_deleted(conversation_id)
             return True
+
+    def _mark_deleted(self, conversation_id: str) -> None:
+        path = self._conversation_path(conversation_id)
+        # Confirmar o marcador antes de apagar o conteúdo. Um retry termina
+        # a limpeza se o processo cair entre as duas operações.
+        with self._deletions(write=True) as db:
+            db.execute("INSERT OR IGNORE INTO deleted(id) VALUES (?)", (conversation_id,))
+        path.unlink(missing_ok=True)
 
     def clear(self) -> None:
         with _lock:
+            for cid in self._read()["conversations"]:
+                self._mark_deleted(cid)
             for path in self.conversations_dir.glob("*.json"):
                 path.unlink(missing_ok=True)
             self.path.unlink(missing_ok=True)
@@ -466,6 +491,9 @@ _stores_lock = threading.Lock()
 def get_conversation_store(user_id: Optional[str] = None) -> ConversationStore:
     uid = _safe_user_id(user_id)
     with _stores_lock:
-        if uid not in _stores:
+        store = _stores.get(uid)
+        # O volume pode ter mudado ou a conta pode ter sido apagada e reaberta.
+        expected = _data_dir() / "conversations" / uid
+        if store is None or store.conversations_dir != expected or not expected.is_dir():
             _stores[uid] = ConversationStore(uid)
         return _stores[uid]

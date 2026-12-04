@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from ..core.identity import current_user_id
-from ..core.conversations import get_conversation_store
+from ..core.conversations import ConversationDeleted, get_conversation_store
 from ..llm import llm
 
 logger = logging.getLogger(__name__)
@@ -96,7 +96,13 @@ async def pull_changed_conversations(
             revisions[cid] = rev
         if not rev or body.known.get(cid) != rev:
             changed.append(item)
-    return {"conversations": changed, "revisions": revisions}
+    return {"conversations": changed, "revisions": revisions,
+            "deletedConversationIds": sorted(store.deleted_ids())}
+
+
+@router.get("/sync/deletions")
+async def list_deletions(user_id: str = Depends(current_user_id)):
+    return {"deletedConversationIds": sorted(get_conversation_store(user_id).deleted_ids())}
 
 
 @router.post("/title")
@@ -176,6 +182,8 @@ async def upsert_conversation(
     try:
         payload: Dict[str, Any] = body.model_dump()
         item = store.upsert(payload)
+    except ConversationDeleted as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "conversation": item}
@@ -191,7 +199,11 @@ async def update_conversation_metadata(
     # exclude_unset mantém o significado de mode:null (limpar o modo),
     # sem alterar o modo quando clientes antigos não enviam esse campo.
     payload = body.model_dump(exclude_unset=True)
-    if not store.update_metadata(conversation_id, payload):
+    try:
+        updated = store.update_metadata(conversation_id, payload)
+    except ConversationDeleted as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
+    if not updated:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
     return {"ok": True}
 
@@ -211,6 +223,8 @@ async def upsert_conversation_message(
             {"updatedAt": body.timestamp},
             body.model_dump(),
         )
+    except ConversationDeleted as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "conversation": item}
@@ -222,7 +236,10 @@ async def delete_conversation_messages(
     body: DeleteMessagesIn,
     user_id: str = Depends(current_user_id),
 ):
-    item = get_conversation_store(user_id).delete_messages(conversation_id, body.ids)
+    try:
+        item = get_conversation_store(user_id).delete_messages(conversation_id, body.ids)
+    except ConversationDeleted as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
     if item is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
     return {"ok": True}
@@ -233,10 +250,11 @@ async def delete_conversation(
     conversation_id: str,
     user_id: str = Depends(current_user_id),
 ):
-    ok = get_conversation_store(user_id).delete(conversation_id)
-    if not ok:
-        raise HTTPException(status_code=404, detail="Conversa não encontrada")
-    return {"ok": True}
+    try:
+        get_conversation_store(user_id).delete(conversation_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "deletedConversationId": conversation_id}
 
 
 @router.delete("")
