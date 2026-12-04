@@ -115,9 +115,13 @@ class _GamaAppState extends State<GamaApp> with WidgetsBindingObserver {
     unawaited(GammaPlayBillingService.instance.initialize());
     unawaited(ConversationSyncService.instance.syncPendingGenerations());
     _pendingGenerationSyncTimer = Timer.periodic(const Duration(seconds: 15), (
-      _,
+      timer,
     ) {
       if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        unawaited(ConversationSyncService.instance.flushConversationDeletes());
+        if (timer.tick % 4 == 0) {
+          unawaited(ConversationSyncService.instance.syncDeletionIndex());
+        }
         unawaited(ConversationSyncService.instance.syncPendingGenerations());
       }
     });
@@ -126,6 +130,7 @@ class _GamaAppState extends State<GamaApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      unawaited(ConversationSyncService.instance.syncAll());
       unawaited(ConversationSyncService.instance.syncPendingGenerations());
     }
   }

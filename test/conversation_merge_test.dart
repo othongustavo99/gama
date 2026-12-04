@@ -32,7 +32,7 @@ void main() {
     const id = 'fase1-historico';
     final localDate = DateTime.utc(2026, 10, 20);
     final remoteDate = DateTime.utc(2026, 10, 21);
-    await Hive.box<Conversation>('conversations').put(
+    await Hive.box<Conversation>(service.activeScope.conversationsBox).put(
       id,
       Conversation(
         id: id,
@@ -43,7 +43,7 @@ void main() {
       ),
     );
     for (var i = 0; i < 510; i++) {
-      await Hive.box<Message>('messages').add(
+      await Hive.box<Message>(service.activeScope.messagesBox).add(
         Message(
           id: 'historico-$i',
           role: 'user',
@@ -88,7 +88,7 @@ void main() {
       const id = 'fase1-conflito';
       final latest = DateTime.utc(2026, 10, 22);
       final old = DateTime.utc(2026, 10, 20);
-      await Hive.box<Conversation>('conversations').put(
+      await Hive.box<Conversation>(service.activeScope.conversationsBox).put(
         id,
         Conversation(
           id: id,

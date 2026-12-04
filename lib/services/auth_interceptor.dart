@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import '../core/constants.dart';
 import 'auth_service.dart';
 import 'identity_service.dart';
+import 'local_account_scope.dart';
 import '../utils/error_logger.dart';
 
 /// Aplica os cabeçalhos comuns em cada requisição HTTP do app.
@@ -16,12 +17,18 @@ class GammaAuthInterceptor extends Interceptor {
 
   final Dio _client;
   static const _retryKey = 'gamaAuthRefreshRetried';
+  static const accountScopeKey = 'gamaExpectedAccountScope';
+
+  bool _matchesAccount(RequestOptions request) {
+    final expected = request.extra[accountScopeKey];
+    return expected == null || expected == LocalAccountScope.current().key;
+  }
 
   bool _canRefresh(RequestOptions request) {
     final hasBearer =
         request.headers['Authorization']?.toString().startsWith('Bearer ') ??
         false;
-    return hasBearer &&
+    return _matchesAccount(request) && hasBearer &&
         request.extra[_retryKey] != true &&
         request.data is! FormData &&
         request.data is! Stream;
@@ -31,7 +38,7 @@ class GammaAuthInterceptor extends Interceptor {
     RequestOptions request,
   ) async {
     final token = await AuthService.instance.refreshBearerToken();
-    if (token == null || token.isEmpty) return null;
+    if (!_matchesAccount(request) || token == null || token.isEmpty) return null;
     request.headers['Authorization'] = 'Bearer $token';
     request.extra[_retryKey] = true;
     try {
@@ -139,7 +146,12 @@ class GammaAuthInterceptor extends Interceptor {
     options.headers.addAll(AppConstants.authHeaders);
     options.headers['X-User-Id'] = IdentityService.instance.userId;
     try {
+      if (!_matchesAccount(options)) throw StateError('A conta mudou.');
       final token = await AuthService.instance.bearerToken();
+      if (!_matchesAccount(options) ||
+          (options.extra.containsKey(accountScopeKey) && (token == null || token.isEmpty))) {
+        throw StateError('A sessão de sincronização mudou ou expirou.');
+      }
       if (token != null && token.isNotEmpty) {
         options.headers['Authorization'] = 'Bearer $token';
       }

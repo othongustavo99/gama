@@ -534,16 +534,28 @@ class _AppDrawerState extends State<AppDrawer> {
     messenger.showSnackBar(const SnackBar(content: Text('Em breve')));
   }
 
-  void _confirmDelete(BuildContext context, Conversation c) {
+  Future<void> _confirmDelete(BuildContext context, Conversation c) async {
     final service = ConversationService.instance;
-    service.stageDeleteConversation(c.id);
-    ScaffoldMessenger.of(context).showSnackBar(
+    final messenger = ScaffoldMessenger.of(context);
+    final scope = service.activeScope;
+    try {
+      await service.stageDeleteConversation(c.id);
+    } catch (_) {
+      if (messenger.mounted) {
+        messenger.showSnackBar(const SnackBar(content: Text('Não foi possível salvar a exclusão. Tente novamente.')));
+      }
+      return;
+    }
+    if (!messenger.mounted || !service.ownsScope(scope)) return;
+    messenger.showSnackBar(
       SnackBar(
         content: Text('Conversa “${c.title}” apagada'),
         duration: const Duration(seconds: 3),
         action: SnackBarAction(
           label: 'Desfazer',
-          onPressed: () => service.undoDeleteConversation(c.id),
+          onPressed: () {
+            if (service.ownsScope(scope)) service.undoDeleteConversation(c.id);
+          },
         ),
       ),
     );

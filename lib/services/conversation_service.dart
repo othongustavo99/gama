@@ -17,27 +17,38 @@ class ConversationService extends ChangeNotifier {
 
   late Box<Conversation> _conversationsBox;
   late Box<Message> _messagesBox;
+  // Positivo = prazo de desfazer, zero = confirmar no servidor, -1 = confirmado.
+  late Box<int> _deletionsBox;
 
   String? _currentConversationId;
   final Map<String, String> _drafts = <String, String>{};
-  final Set<String> _pendingConversationDeletes = <String>{};
   final Map<String, Timer> _conversationDeleteTimers = <String, Timer>{};
   LocalAccountScope _scope = LocalAccountScope.current();
   bool _initialized = false;
   String get _draftPrefix => _scope.draftPrefix;
 
   String? get currentConversationId => _currentConversationId;
+  LocalAccountScope get activeScope => _scope;
+  bool ownsScope(LocalAccountScope scope) => _initialized &&
+      identical(_scope, scope) && LocalAccountScope.current().key == scope.key;
+  bool isDeleted(String id) => _deletionsBox.containsKey(id);
+  bool canUndoDeletion(String id) => (_deletionsBox.get(id) ?? 0) > 0;
+  List<String> get pendingDeleteIds => _deletionsBox.keys.whereType<String>()
+      .where((id) => _deletionsBox.get(id) == 0).toList();
 
   String? draftFor(String id) => _drafts[id];
 
   Future<void> saveDraft(String id, String value) async {
+    final scope = _scope;
+    if (!ownsScope(scope) || isDeleted(id) || !_conversationsBox.containsKey(id)) return;
+    final key = '$_draftPrefix$id';
     if (value.isEmpty) {
       _drafts.remove(id);
     } else {
       _drafts[id] = value;
     }
     final prefs = await SharedPreferences.getInstance();
-    final key = '$_draftPrefix$id';
+    if (!ownsScope(scope) || isDeleted(id)) return;
     if (value.isEmpty) {
       await prefs.remove(key);
     } else {
@@ -50,6 +61,7 @@ class ConversationService extends ChangeNotifier {
     final next = LocalAccountScope.current();
     if (_initialized && next.key == _scope.key) return;
     if (_initialized) {
+      _initialized = false;
       if (_scope.key != next.key) {
         try {
           await LocalNotificationService.instance.cancelRemindersFrom(_scope);
@@ -61,15 +73,16 @@ class ConversationService extends ChangeNotifier {
         timer.cancel();
       }
       _conversationDeleteTimers.clear();
-      _pendingConversationDeletes.clear();
       _drafts.clear();
       _currentConversationId = null;
       await _conversationsBox.close();
       await _messagesBox.close();
+      await _deletionsBox.close();
     }
     _scope = next;
     _conversationsBox = await Hive.openBox<Conversation>(_scope.conversationsBox);
     _messagesBox = await Hive.openBox<Message>(_scope.messagesBox);
+    _deletionsBox = await Hive.openBox<int>('gama_conversation_deletes_${next.key}');
     _initialized = true;
 
     final prefs = await SharedPreferences.getInstance();
@@ -81,6 +94,15 @@ class ConversationService extends ChangeNotifier {
       }
     }
 
+    // Um encerramento durante "Desfazer" ou entre as gravações é recuperável.
+    for (final id in _deletionsBox.keys.whereType<String>().toList()) {
+      final state = _deletionsBox.get(id)!;
+      if (state > 0) {
+        _scheduleDelete(id, state, next);
+      } else if (_conversationsBox.containsKey(id) || _drafts.containsKey(id)) {
+        await _removeLocalConversation(id, next);
+      }
+    }
     // Remove TODOS os rascunhos vazios de sessões anteriores.
     await purgeEmptyConversations(exceptId: '');
 
@@ -106,7 +128,7 @@ class ConversationService extends ChangeNotifier {
       timer.cancel();
     }
     _conversationDeleteTimers.clear();
-    _pendingConversationDeletes.clear();
+    await _deletionsBox.clear();
     _drafts.clear();
     await _messagesBox.clear();
     await _conversationsBox.clear();
@@ -148,7 +170,7 @@ class ConversationService extends ChangeNotifier {
     return _conversationsBox.values
         .where(
           (c) =>
-              !_pendingConversationDeletes.contains(c.id) &&
+              !isDeleted(c.id) &&
               c.isPinned &&
               (conversationHasMessages(c.id) ||
                   (_drafts[c.id]?.isNotEmpty ?? false)),
@@ -161,7 +183,7 @@ class ConversationService extends ChangeNotifier {
     return _conversationsBox.values
         .where(
           (c) =>
-              !_pendingConversationDeletes.contains(c.id) &&
+              !isDeleted(c.id) &&
               !c.isPinned &&
               (conversationHasMessages(c.id) ||
                   (_drafts[c.id]?.isNotEmpty ?? false)),
@@ -190,6 +212,8 @@ class ConversationService extends ChangeNotifier {
     required DateTime updatedAt,
     required List<Message> messages,
   }) async {
+    final scope = _scope;
+    if (!ownsScope(scope) || isDeleted(id)) return;
     final existing = _conversationsBox.get(id);
     final remoteWins =
         existing == null || !existing.updatedAt.isAfter(updatedAt);
@@ -214,11 +238,13 @@ class ConversationService extends ChangeNotifier {
       changed = true;
     }
 
+    if (!ownsScope(scope) || isDeleted(id)) return;
     final byId = <String, Message>{
       for (final m in _messagesBox.values.where((m) => m.conversationId == id))
         m.id: m,
     };
     for (final remote in messages) {
+      if (!ownsScope(scope) || isDeleted(id)) return;
       if (remote.id.isEmpty || remote.content.trim().isEmpty) continue;
       final local = byId[remote.id];
       if (local == null) {
@@ -353,56 +379,86 @@ class ConversationService extends ChangeNotifier {
   }
 
   Future<void> deleteConversation(String id) async {
+    final scope = _scope;
+    if (!ownsScope(scope) || _deletionsBox.get(id) == -1) return;
     _conversationDeleteTimers.remove(id)?.cancel();
-    _pendingConversationDeletes.remove(id);
-    // Apaga todas as mensagens dessa conversa
-    final messagesToDelete = _messagesBox.values
-        .where((m) => m.conversationId == id)
-        .toList();
-
-    for (final msg in messagesToDelete) {
-      await msg.delete();
+    await _deletionsBox.put(id, scope.key.startsWith('google_') ? 0 : -1);
+    await _removeLocalConversation(id, scope);
+    if (ownsScope(scope) && scope.key.startsWith('google_')) {
+      unawaited(ConversationSyncService.instance.flushConversationDeletes());
     }
+  }
 
-    await _conversationsBox.delete(id);
-    _drafts.remove(id);
+  Future<void> confirmDeletedConversation(String id, LocalAccountScope scope,
+      {bool acknowledgedDelete = false}) async {
+    if (!ownsScope(scope)) return;
+    final state = _deletionsBox.get(id);
+    if (state == -1 && !_conversationsBox.containsKey(id) &&
+        !_drafts.containsKey(id)) return;
+    _conversationDeleteTimers.remove(id)?.cancel();
+    // O índice já pode conter o ID enquanto o servidor ainda limpa o arquivo.
+    // Só a confirmação do DELETE encerra uma exclusão iniciada neste aparelho.
+    if (state != 0 || acknowledgedDelete) await _deletionsBox.put(id, -1);
+    await _removeLocalConversation(id, scope);
+  }
+
+  Future<void> _removeLocalConversation(String id, LocalAccountScope scope) async {
+    if (!ownsScope(scope)) return;
+    final conversations = _conversationsBox;
+    final messages = _messagesBox;
+    final keys = messages.values.where((m) => m.conversationId == id)
+        .map((m) => m.key).toList();
+    await messages.deleteAll(keys);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('$_draftPrefix$id');
+    if (!ownsScope(scope)) return;
+    await prefs.remove('${scope.draftPrefix}$id');
+    if (!ownsScope(scope)) return;
+    _drafts.remove(id);
+    await conversations.delete(id);
+    if (!ownsScope(scope)) return;
 
     // Se apagou a conversa atual, seleciona outra
     if (_currentConversationId == id) {
-      if (_conversationsBox.isNotEmpty) {
-        _currentConversationId = _conversationsBox.values
-            .toList()
-            .sortedByUpdated
-            .first
-            .id;
+      final remaining = conversations.values.where((c) => !isDeleted(c.id)).toList();
+      if (remaining.isNotEmpty) {
+        _currentConversationId = remaining.sortedByUpdated.first.id;
       } else {
+        _currentConversationId = null;
         await createConversation();
       }
     }
 
     notifyListeners();
-    // ignore: unawaited_futures
-    ConversationSyncService.instance.deleteRemote(id);
   }
 
-  void stageDeleteConversation(String id) {
-    if (_conversationsBox.get(id) == null ||
-        !_pendingConversationDeletes.add(id)) {
-      return;
-    }
+  Future<void> stageDeleteConversation(String id) async {
+    final scope = _scope;
+    if (!ownsScope(scope) || _conversationsBox.get(id) == null || isDeleted(id)) return;
+    final deadline = DateTime.now().millisecondsSinceEpoch + 3000;
+    await _deletionsBox.put(id, deadline);
+    if (!ownsScope(scope)) return;
     notifyListeners();
-    _conversationDeleteTimers[id] = Timer(const Duration(seconds: 3), () {
+    _scheduleDelete(id, deadline, scope);
+  }
+
+  void _scheduleDelete(String id, int deadline, LocalAccountScope scope) {
+    final delay = Duration(milliseconds: deadline - DateTime.now().millisecondsSinceEpoch);
+    _conversationDeleteTimers[id] = Timer(delay, () async {
+      if (!ownsScope(scope) || _deletionsBox.get(id) != deadline) return;
       _conversationDeleteTimers.remove(id);
-      // ignore: unawaited_futures
-      deleteConversation(id);
+      try {
+        await deleteConversation(id);
+      } catch (e) {
+        debugPrint('Exclusão local pendente: $e');
+      }
     });
   }
 
-  void undoDeleteConversation(String id) {
+  Future<void> undoDeleteConversation(String id) async {
+    if (!canUndoDeletion(id)) return;
     _conversationDeleteTimers.remove(id)?.cancel();
-    if (_pendingConversationDeletes.remove(id)) notifyListeners();
+    await _deletionsBox.delete(id);
+    notifyListeners();
   }
 
   Future<void> touchConversation(String id) async {
@@ -423,6 +479,7 @@ class ConversationService extends ChangeNotifier {
   }
 
   Future<void> addMessage(Message message, {bool sync = true}) async {
+    if (isDeleted(message.conversationId)) return;
     message.ensureCurrentVariant();
     await _messagesBox.add(message);
     await touchConversation(message.conversationId);
@@ -503,6 +560,7 @@ class ConversationService extends ChangeNotifier {
     String newContent, {
     bool sync = true,
   }) async {
+    if (isDeleted(message.conversationId)) return;
     message.content = newContent;
     message.ensureCurrentVariant();
     await message.save();

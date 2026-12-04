@@ -20,23 +20,31 @@ import '../utils/conversation_sync_planner.dart';
 /// apenas como compatibilidade com servidores locais no modo legado.
 /// Com o mesmo login Google no Android e no Windows, o histórico fica igual.
 class ConversationSyncService {
-  ConversationSyncService._();
+  ConversationSyncService._() : _dio = Dio(_options()), _sessionCheck = null;
+
+  @visibleForTesting
+  ConversationSyncService.withClient(this._dio, this._sessionCheck);
+  final Future<bool> Function()? _sessionCheck;
   static final ConversationSyncService instance = ConversationSyncService._();
 
-  final Dio _dio = Dio(
-    BaseOptions(
+  final Dio _dio;
+  static BaseOptions _options() => BaseOptions(
       connectTimeout: const Duration(seconds: 12),
       receiveTimeout: const Duration(seconds: 45),
       sendTimeout: const Duration(seconds: 45),
       validateStatus: (_) => true,
-    ),
   );
 
-  bool _syncing = false;
-  bool _syncingPendingGenerations = false;
+  LocalAccountScope? _syncing;
+  LocalAccountScope? _syncingPendingGenerations;
+  LocalAccountScope? _flushingDeletes;
+  LocalAccountScope? _checkingDeletes;
   DateTime? _lastFullSync;
-  String get _pendingGenerationsKey =>
-      LocalAccountScope.current().pendingGenerationsPrefsKey;
+  ConversationService get _local => ConversationService.instance;
+
+  void _checkScope(LocalAccountScope scope) {
+    if (!_local.ownsScope(scope)) throw StateError('A conta de sincronização mudou.');
+  }
   static const _pendingDeletesPrefix = 'gama_pending_message_deletes_';
   static const _remoteRevisionsPrefix = 'gama_sync_remote_revisions_v3_';
   static const _uploadedSnapshotsPrefix = 'gama_sync_uploaded_snapshots_v3_';
@@ -49,6 +57,8 @@ class ConversationSyncService {
 
   Future<bool> _hasGoogleSession() async {
     if (IdentityService.instance.provider != 'google') return false;
+    final check = _sessionCheck;
+    if (check != null) return check();
     try {
       final token = await AuthService.instance.bearerToken();
       return token != null && token.isNotEmpty;
@@ -58,7 +68,9 @@ class ConversationSyncService {
     }
   }
 
-  Dio _client() {
+  Dio _client(LocalAccountScope scope) {
+    _checkScope(scope);
+    _dio.options.extra[GammaAuthInterceptor.accountScopeKey] = scope.key;
     if (!_dio.interceptors.any((i) => i is GammaAuthInterceptor)) {
       _dio.interceptors.add(GammaAuthInterceptor(client: _dio));
     }
@@ -74,8 +86,8 @@ class ConversationSyncService {
   /// 3) envia conversas locais só quando o snapshot divergiu do último PUT.
   /// A versão sem syncRevision (backend antigo) sempre é baixada.
   Future<void> syncAll({bool force = false}) async {
-    if (_syncing) return;
-    if (!await _hasGoogleSession()) return;
+    final scope = _local.activeScope;
+    if (_syncing == scope || !_local.ownsScope(scope)) return;
     if (!force &&
         _lastFullSync != null &&
         DateTime.now().difference(_lastFullSync!) <
@@ -83,11 +95,14 @@ class ConversationSyncService {
       return;
     }
 
-    _syncing = true;
+    _syncing = scope;
     try {
-      await _flushPendingMessageDeletes();
-      final storedRemote = await _readSyncCache(_remoteRevisionsPrefix);
-      final storedUploaded = await _readSyncCache(_uploadedSnapshotsPrefix);
+      if (!await _hasGoogleSession() || !_local.ownsScope(scope)) return;
+      await flushConversationDeletes();
+      _checkScope(scope);
+      await _flushPendingMessageDeletes(scope);
+      final storedRemote = await _readSyncCache(scope, _remoteRevisionsPrefix);
+      final storedUploaded = await _readSyncCache(scope, _uploadedSnapshotsPrefix);
       final local = ConversationService.instance;
       // Não confie num checkpoint se os dados locais foram apagados.
       final known = <String, String>{
@@ -95,34 +110,40 @@ class ConversationSyncService {
           if (!force && local.conversationById(entry.key) != null)
             entry.key: entry.value,
       };
-      final delta = await _pullRemoteChanges(known);
+      final delta = await _pullRemoteChanges(scope, known);
+      _checkScope(scope);
+      for (final id in delta.deletedIds) {
+        await local.confirmDeletedConversation(id, scope);
+      }
       final revisions = delta.revisions;
       final toMerge = delta.changed;
-      await _mergeRemoteIntoLocal(toMerge);
+      await _mergeRemoteIntoLocal(scope, toMerge);
 
       // Só persistir checkpoints após todos os envios concluírem sem erro.
       final uploaded = await _pushChangedLocalToRemote(
-        force ? <String, String>{} : storedUploaded,
+        scope, force ? <String, String>{} : storedUploaded,
         revisions,
       );
-      await _writeSyncCache(_remoteRevisionsPrefix, revisions);
-      await _writeSyncCache(_uploadedSnapshotsPrefix, uploaded);
+      await _writeSyncCache(scope, _remoteRevisionsPrefix, revisions);
+      await _writeSyncCache(scope, _uploadedSnapshotsPrefix, uploaded);
+      _checkScope(scope);
       _lastFullSync = DateTime.now();
-      local.notifyListeners();
     } catch (e, st) {
       debugPrint('conversation sync: $e');
       debugPrintStack(stackTrace: st);
     } finally {
-      _syncing = false;
+      if (_syncing == scope) _syncing = null;
     }
   }
 
-  String _syncCacheKey(String prefix) =>
-      '$prefix${IdentityService.instance.userId}';
+  String _syncCacheKey(LocalAccountScope scope, String prefix) {
+    _checkScope(scope);
+    return '$prefix${IdentityService.instance.userId}';
+  }
 
-  Future<Map<String, String>> _readSyncCache(String prefix) async {
+  Future<Map<String, String>> _readSyncCache(LocalAccountScope scope, String prefix) async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_syncCacheKey(prefix));
+    final raw = prefs.getString(_syncCacheKey(scope, prefix));
     if (raw == null || raw.isEmpty) return <String, String>{};
     try {
       final decoded = jsonDecode(raw);
@@ -137,11 +158,11 @@ class ConversationSyncService {
   }
 
   Future<void> _writeSyncCache(
-    String prefix,
+    LocalAccountScope scope, String prefix,
     Map<String, String> entries,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final key = _syncCacheKey(prefix);
+    final key = _syncCacheKey(scope, prefix);
     if (entries.isEmpty) {
       await prefs.remove(key);
     } else {
@@ -149,9 +170,9 @@ class ConversationSyncService {
     }
   }
 
-  Future<Map<String, String>> _readPendingGenerations() async {
+  Future<Map<String, String>> _readPendingGenerations(LocalAccountScope scope) async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_pendingGenerationsKey);
+    final raw = prefs.getString(scope.pendingGenerationsPrefsKey);
     if (raw == null || raw.isEmpty) return <String, String>{};
     try {
       final decoded = jsonDecode(raw);
@@ -165,12 +186,13 @@ class ConversationSyncService {
     }
   }
 
-  Future<void> _writePendingGenerations(Map<String, String> pending) async {
+  Future<void> _writePendingGenerations(LocalAccountScope scope, Map<String, String> pending) async {
     final prefs = await SharedPreferences.getInstance();
+    if (!_local.ownsScope(scope)) return;
     if (pending.isEmpty) {
-      await prefs.remove(_pendingGenerationsKey);
+      await prefs.remove(scope.pendingGenerationsPrefsKey);
     } else {
-      await prefs.setString(_pendingGenerationsKey, jsonEncode(pending));
+      await prefs.setString(scope.pendingGenerationsPrefsKey, jsonEncode(pending));
     }
   }
 
@@ -178,34 +200,44 @@ class ConversationSyncService {
     required String conversationId,
     required String assistantMessageId,
   }) async {
-    if (IdentityService.instance.provider != 'google' ||
+    final scope = _local.activeScope;
+    if (!_local.ownsScope(scope) || IdentityService.instance.provider != 'google' ||
         conversationId.isEmpty ||
         assistantMessageId.isEmpty) {
       return;
     }
-    final pending = await _readPendingGenerations();
+    final pending = await _readPendingGenerations(scope);
     pending[assistantMessageId] = conversationId;
-    await _writePendingGenerations(pending);
+    await _writePendingGenerations(scope, pending);
   }
 
   Future<void> clearPendingGeneration(String assistantMessageId) async {
-    if (assistantMessageId.isEmpty) return;
-    final pending = await _readPendingGenerations();
+    final scope = _local.activeScope;
+    if (!_local.ownsScope(scope) || assistantMessageId.isEmpty) return;
+    final pending = await _readPendingGenerations(scope);
     if (pending.remove(assistantMessageId) != null) {
-      await _writePendingGenerations(pending);
+      await _writePendingGenerations(scope, pending);
     }
   }
 
   /// Recolhe respostas que o servidor terminou após o app perder a conexão.
   Future<void> syncPendingGenerations() async {
-    if (_syncingPendingGenerations) return;
-    _syncingPendingGenerations = true;
+    final scope = _local.activeScope;
+    if (_syncingPendingGenerations == scope || !_local.ownsScope(scope)) return;
+    _syncingPendingGenerations = scope;
     try {
-      final pending = await _readPendingGenerations();
+      final pending = await _readPendingGenerations(scope);
       if (pending.isEmpty || !await _hasGoogleSession()) return;
       for (final entry in Map<String, String>.from(pending).entries) {
         try {
-          final response = await _client().get('/conversations/${entry.value}');
+          _checkScope(scope);
+          if (_local.isDeleted(entry.value)) {
+            if (!_local.canUndoDeletion(entry.value)) pending.remove(entry.key);
+            continue;
+          }
+          final response = await _client(scope).get('/conversations/${entry.value}');
+          _checkScope(scope);
+          if (_local.isDeleted(entry.value)) continue;
           if ((response.statusCode ?? 0) >= 400 || response.data is! Map) {
             continue;
           }
@@ -255,9 +287,9 @@ class ConversationSyncService {
           debugPrint('pending generation sync ${entry.key}: $e');
         }
       }
-      await _writePendingGenerations(pending);
+      await _writePendingGenerations(scope, pending);
     } finally {
-      _syncingPendingGenerations = false;
+      if (_syncingPendingGenerations == scope) _syncingPendingGenerations = null;
     }
   }
 
@@ -266,21 +298,22 @@ class ConversationSyncService {
     String id, {
     bool reportFailure = false,
   }) async {
-    if (!await _hasGoogleSession()) {
+    final scope = _local.activeScope;
+    if (!await _hasGoogleSession() || !_local.ownsScope(scope)) {
       if (reportFailure) {
         throw StateError('Sessão expirou durante a sincronização');
       }
       return null;
     }
     final local = ConversationService.instance;
-    if (!local.conversationHasMessages(id)) return null;
+    if (local.isDeleted(id) || !local.conversationHasMessages(id)) return null;
 
     final conv = local.conversationById(id);
     if (conv == null) return null;
 
     final messages = local.getMessages(id);
     try {
-      final res = await _client().put(
+      final res = await _client(scope).put(
         '/conversations/$id',
         data: {
           'id': conv.id,
@@ -308,6 +341,10 @@ class ConversationSyncService {
         },
       );
       final status = res.statusCode ?? 0;
+      if (status == 410) {
+        await local.confirmDeletedConversation(id, scope);
+        return null;
+      }
       if (status < 200 || status >= 300) {
         throw StateError('Falha ao enviar conversa $id: HTTP $status');
       }
@@ -325,13 +362,14 @@ class ConversationSyncService {
 
   /// Envia só a mensagem que mudou; evita reenviar o histórico em cada turno.
   Future<void> pushMessage(Message message) async {
-    if (!await _hasGoogleSession()) return;
+    final scope = _local.activeScope;
+    if (!await _hasGoogleSession() || !_local.ownsScope(scope) || _local.isDeleted(message.conversationId)) return;
     try {
       final conv = ConversationService.instance.conversationById(
         message.conversationId,
       );
       if (conv == null) return;
-      final res = await _client().put(
+      final res = await _client(scope).put(
         '/conversations/${message.conversationId}/messages/${message.id}',
         data: _messagePayload(message),
       );
@@ -346,11 +384,12 @@ class ConversationSyncService {
   }
 
   Future<void> pushConversationMetadata(String id) async {
-    if (!await _hasGoogleSession()) return;
+    final scope = _local.activeScope;
+    if (!await _hasGoogleSession() || !_local.ownsScope(scope) || _local.isDeleted(id)) return;
     final conv = ConversationService.instance.conversationById(id);
     if (conv == null) return;
     try {
-      final res = await _client().patch(
+      final res = await _client(scope).patch(
         '/conversations/$id',
         data: {
           'title': conv.title,
@@ -372,22 +411,21 @@ class ConversationSyncService {
   /// Guarda exclusões até o servidor confirmá-las. Se estiver offline,
   /// a próxima sincronização tentará novamente sem ressuscitar as mensagens.
   Future<void> deleteMessages(String conversationId, List<String> ids) async {
-    if (conversationId.isEmpty || ids.isEmpty) return;
+    final scope = _local.activeScope;
+    if (!_local.ownsScope(scope) || conversationId.isEmpty || ids.isEmpty) return;
     if (IdentityService.instance.provider != 'google') return;
     await _withDeleteQueue(() async {
-      final pending = await _readPendingMessageDeletes();
+      final pending = await _readPendingMessageDeletes(scope);
       pending.putIfAbsent(conversationId, () => <String>{}).addAll(ids);
-      await _writePendingMessageDeletes(pending);
+      await _writePendingMessageDeletes(scope, pending);
     });
-    await _flushPendingMessageDeletes();
+    await _flushPendingMessageDeletes(scope);
   }
 
-  String get _pendingDeletesKey =>
-      '$_pendingDeletesPrefix${IdentityService.instance.userId}';
 
-  Future<Map<String, Set<String>>> _readPendingMessageDeletes() async {
+  Future<Map<String, Set<String>>> _readPendingMessageDeletes(LocalAccountScope scope) async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_pendingDeletesKey);
+    final raw = prefs.getString(_syncCacheKey(scope, _pendingDeletesPrefix));
     if (raw == null || raw.isEmpty) return <String, Set<String>>{};
     try {
       final json = jsonDecode(raw);
@@ -407,15 +445,15 @@ class ConversationSyncService {
   }
 
   Future<void> _writePendingMessageDeletes(
-    Map<String, Set<String>> pending,
+    LocalAccountScope scope, Map<String, Set<String>> pending,
   ) async {
     final prefs = await SharedPreferences.getInstance();
     pending.removeWhere((_, ids) => ids.isEmpty);
     if (pending.isEmpty) {
-      await prefs.remove(_pendingDeletesKey);
+      await prefs.remove(_syncCacheKey(scope, _pendingDeletesPrefix));
     } else {
       await prefs.setString(
-        _pendingDeletesKey,
+        _syncCacheKey(scope, _pendingDeletesPrefix),
         jsonEncode(pending.map((key, value) => MapEntry(key, value.toList()))),
       );
     }
@@ -431,10 +469,10 @@ class ConversationSyncService {
     return task;
   }
 
-  Future<void> _flushPendingMessageDeletes() async {
+  Future<void> _flushPendingMessageDeletes(LocalAccountScope scope) async {
     if (!await _hasGoogleSession()) return;
     await _withDeleteQueue(() async {
-      final pending = await _readPendingMessageDeletes();
+      final pending = await _readPendingMessageDeletes(scope);
       for (final entry in pending.entries.toList()) {
         final remaining = pending[entry.key];
         if (remaining == null || remaining.isEmpty) continue;
@@ -442,19 +480,19 @@ class ConversationSyncService {
         while (remaining.isNotEmpty) {
           final batch = remaining.take(500).toList();
           try {
-            final res = await _client().post(
+            final res = await _client(scope).post(
               '/conversations/${Uri.encodeComponent(entry.key)}/messages/delete',
               data: {'ids': batch},
             );
             final status = res.statusCode ?? 0;
-            if ((status < 200 || status >= 300) && status != 404) {
+            if ((status < 200 || status >= 300) && status != 404 && status != 410) {
               debugPrint('pending deletes ${entry.key}: HTTP $status');
               break;
             }
             // 404: a conversa já não existe no servidor; não há mensagem
             // remota que precise ser excluída.
             remaining.removeAll(batch);
-            await _writePendingMessageDeletes(pending);
+            await _writePendingMessageDeletes(scope, pending);
           } catch (error, stack) {
             logSwallowed(error, stack);
             break;
@@ -478,25 +516,61 @@ class ConversationSyncService {
     'artifactsJson': m.artifactsJson,
   };
 
-  Future<void> deleteRemote(String id) async {
-    if (!await _hasGoogleSession()) return;
+  Future<void> flushConversationDeletes() async {
+    final scope = _local.activeScope;
+    if (!_local.ownsScope(scope) || _flushingDeletes == scope ||
+        _local.pendingDeleteIds.isEmpty) return;
+    _flushingDeletes = scope;
     try {
-      await _client().delete('/conversations/$id');
-    } catch (e) {
-      debugPrint('delete remote conversation $id: $e');
+      if (!await _hasGoogleSession() || !_local.ownsScope(scope)) return;
+      for (final id in _local.pendingDeleteIds) {
+        final response = await _client(scope).delete('/conversations/${Uri.encodeComponent(id)}');
+        final body = response.data;
+        // Apenas uma API que confirmou o marcador durável pode dar baixa.
+        if (response.statusCode == 200 && body is Map &&
+            body['ok'] == true && body['deletedConversationId'] == id) {
+          await _local.confirmDeletedConversation(id, scope, acknowledgedDelete: true);
+        }
+      }
+    } catch (error, stack) {
+      logSwallowed(error, stack, context: 'reenviar exclusões de conversas');
+    } finally {
+      if (_flushingDeletes == scope) _flushingDeletes = null;
+    }
+  }
+
+  /// Recebe exclusões de outros aparelhos sem baixar o histórico inteiro.
+  Future<void> syncDeletionIndex() async {
+    final scope = _local.activeScope;
+    if (!_local.ownsScope(scope) || _checkingDeletes == scope) return;
+    _checkingDeletes = scope;
+    try {
+      if (!await _hasGoogleSession() || !_local.ownsScope(scope)) return;
+      final response = await _client(scope).get('/conversations/sync/deletions');
+      if (response.statusCode != 200 || response.data is! Map) return;
+      final ids = response.data['deletedConversationIds'];
+      if (ids is! List || ids.any((id) => id is! String)) return;
+      for (final id in ids.cast<String>()) {
+        if (!_local.ownsScope(scope)) return;
+        await _local.confirmDeletedConversation(id, scope);
+      }
+    } catch (error, stack) {
+      logSwallowed(error, stack, context: 'sincronizar exclusões');
+    } finally {
+      if (_checkingDeletes == scope) _checkingDeletes = null;
     }
   }
 
   /// Busca mudanças em uma única requisição. O fallback é para instalações
   /// ainda usando a API da Fase 2: elas continuam sincronizando normalmente.
-  Future<_RemoteSyncDelta> _pullRemoteChanges(Map<String, String> known) async {
-    final response = await _client().post(
+  Future<_RemoteSyncDelta> _pullRemoteChanges(LocalAccountScope scope, Map<String, String> known) async {
+    final response = await _client(scope).post(
       '/conversations/sync/pull',
       data: {'known': known},
     );
     final status = response.statusCode ?? 0;
     if (status == 404 || status == 405) {
-      return _pullRemoteChangesLegacy(known);
+      return _pullRemoteChangesLegacy(scope, known);
     }
     if (status < 200 || status >= 300 || response.data is! Map) {
       throw StateError('Falha na sincronização incremental: HTTP $status');
@@ -513,13 +587,14 @@ class ConversationSyncService {
       rawRevisions.map(
         (key, value) => MapEntry(key.toString(), value.toString()),
       ),
+      List<String>.from(body['deletedConversationIds'] as List? ?? const []),
     );
   }
 
   Future<_RemoteSyncDelta> _pullRemoteChangesLegacy(
-    Map<String, String> known,
+    LocalAccountScope scope, Map<String, String> known,
   ) async {
-    final res = await _client().get(
+    final res = await _client(scope).get(
       '/conversations',
       queryParameters: {'full': false},
     );
@@ -535,15 +610,15 @@ class ConversationSyncService {
         lastSeenRevision: known[id],
         existsLocally: known.containsKey(id),
       )) {
-        changed.add(await _pullSingleConversation(id));
+        changed.add(await _pullSingleConversation(scope, id));
       }
       if (revision.isNotEmpty) revisions[id] = revision;
     }
     return _RemoteSyncDelta(changed, revisions);
   }
 
-  Future<Map<String, dynamic>> _pullSingleConversation(String id) async {
-    final res = await _client().get(
+  Future<Map<String, dynamic>> _pullSingleConversation(LocalAccountScope scope, String id) async {
+    final res = await _client(scope).get(
       '/conversations/${Uri.encodeComponent(id)}',
     );
     final status = res.statusCode ?? 0;
@@ -581,12 +656,13 @@ class ConversationSyncService {
     return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
   }
 
-  Future<void> _mergeRemoteIntoLocal(List<Map<String, dynamic>> remote) async {
+  Future<void> _mergeRemoteIntoLocal(LocalAccountScope scope, List<Map<String, dynamic>> remote) async {
     final local = ConversationService.instance;
-    final pendingDeletes = await _readPendingMessageDeletes();
+    final pendingDeletes = await _readPendingMessageDeletes(scope);
     for (final r in remote) {
       final id = (r['id'] ?? '').toString();
-      if (id.isEmpty) continue;
+      _checkScope(scope);
+      if (id.isEmpty || local.isDeleted(id)) continue;
 
       final remoteUpdated = _parseDate(r['updatedAt'] ?? r['updated_at']);
       final existing = local.conversationById(id);
@@ -615,6 +691,7 @@ class ConversationSyncService {
       final createdAt = _parseDate(r['createdAt'] ?? r['created_at']);
       final messagesRaw = r['messages'] as List<dynamic>? ?? [];
 
+      _checkScope(scope);
       await local.applyRemoteConversation(
         id: id,
         title: title,
@@ -655,13 +732,15 @@ class ConversationSyncService {
   }
 
   Future<Map<String, String>> _pushChangedLocalToRemote(
-    Map<String, String> previouslyUploaded,
+    LocalAccountScope scope, Map<String, String> previouslyUploaded,
     Map<String, String> revisions,
   ) async {
     final local = ConversationService.instance;
+    _checkScope(scope);
     final all = [...local.pinnedConversations, ...local.recentConversations];
     final uploaded = <String, String>{};
     for (final conv in all) {
+      _checkScope(scope);
       final messages = local.getMessages(conv.id);
       if (messages.isEmpty) continue;
       final digest = ConversationSyncPlanner.snapshotHash(
@@ -711,5 +790,6 @@ class ConversationSyncService {
 class _RemoteSyncDelta {
   final List<Map<String, dynamic>> changed;
   final Map<String, String> revisions;
-  const _RemoteSyncDelta(this.changed, this.revisions);
+  final List<String> deletedIds;
+  const _RemoteSyncDelta(this.changed, this.revisions, [this.deletedIds = const []]);
 }
