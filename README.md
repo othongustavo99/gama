@@ -1,17 +1,5 @@
-# gama
+# Gama
 
-A new Flutter project.
+Assistente de IA com aplicativo Flutter e API FastAPI. O guia de instalação cobre o backend com Ollama ou OpenRouter, o login Google em Windows e Android e a validação da primeira conversa.
 
-## Getting Started
-
-This project is a starting point for a Flutter application.
-
-A few resources to get you started if this is your first Flutter project:
-
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+[Instalar e testar a Gama](DEPLOY.md) · [Consultar o plano de evolução](PLANO_DE_EVOLUCAO.md)

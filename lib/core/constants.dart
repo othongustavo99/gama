@@ -4,8 +4,12 @@ const String kAppName = 'Gamma';
 /// Constantes centrais do app.
 class AppConstants {
   /// URL base da API (HTTPS obrigatório para APK release).
-  static const String apiBaseUrl =
+  static const String officialApiBaseUrl =
       'https://gama-production-592b.up.railway.app';
+  static const String apiBaseUrl = String.fromEnvironment(
+    'GAMA_API_BASE_URL',
+    defaultValue: officialApiBaseUrl,
+  );
 
   /// Chave de API do app (enviada em X-API-Key). Defina no build/run:
   ///   `flutter run --dart-define=GAMA_API_KEY=<mesma chave do servidor>`

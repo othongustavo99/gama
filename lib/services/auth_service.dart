@@ -224,7 +224,7 @@ class AuthService {
           identity.isLoggedIn && identity.provider == 'google';
       // Legacy sessions without a stored backend can migrate to the official host.
       if (!sameOwner() || client != clientId ||
-          endpoint.toString() != (backend ?? '${AppConstants.apiBaseUrl}$_desktopTokenPath')) {
+          endpoint.toString() != (backend ?? '${AppConstants.officialApiBaseUrl}$_desktopTokenPath')) {
         return null;
       }
       final refresh = await _secureStorage.read(key: _desktopRefreshTokenKey);

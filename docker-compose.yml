@@ -1,6 +1,6 @@
 services:
   ollama:
-    image: ollama/ollama:latest
+    image: &ollama_image ollama/ollama:${OLLAMA_VERSION:-0.40.21}
     restart: unless-stopped
     volumes:
       - ollama_data:/root/.ollama
@@ -14,17 +14,14 @@ services:
       start_period: 20s
 
   model-init:
-    image: ollama/ollama:latest
+    image: *ollama_image
     restart: "no"
     depends_on:
       ollama:
         condition: service_healthy
     environment:
       OLLAMA_HOST: http://ollama:11434
-      OLLAMA_DEFAULT_MODEL: ${OLLAMA_DEFAULT_MODEL:-qwen2.5:1.5b}
-    entrypoint: ["/bin/sh", "-c"]
-    command: >-
-      "ollama pull $${OLLAMA_DEFAULT_MODEL:-qwen2.5:1.5b}"
+    command: ["pull", "${OLLAMA_DEFAULT_MODEL:-qwen2.5:1.5b}"]
 
   api:
     build:
@@ -56,10 +53,15 @@ services:
       GAMA_API_KEY: ${GAMA_API_KEY:-}
       GAMA_REQUIRE_API_KEY: ${GAMA_REQUIRE_API_KEY:-0}
       GAMA_REQUIRE_AUTH: ${GAMA_REQUIRE_AUTH:-1}
+      GAMA_PRODUCTION_MODE: ${GAMA_PRODUCTION_MODE:-0}
+      GOOGLE_OAUTH_CLIENT_IDS: ${GOOGLE_OAUTH_CLIENT_IDS:-}
+      GOOGLE_OAUTH_AUTHORIZED_PARTY_IDS: ${GOOGLE_OAUTH_AUTHORIZED_PARTY_IDS:-}
+      GOOGLE_DESKTOP_CLIENT_ID: ${GOOGLE_DESKTOP_CLIENT_ID:-}
+      GOOGLE_DESKTOP_CLIENT_SECRET: ${GOOGLE_DESKTOP_CLIENT_SECRET:-}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-100}
       MAX_BODY_MB: ${MAX_BODY_MB:-105}
       APP_NAME: Frequencia40-Gamma
-      APP_URL: ${APP_URL:-http://localhost:8080}
+      APP_URL: ${APP_URL:-http://localhost:8000}
       WEB_SEARCH_ENABLED: ${WEB_SEARCH_ENABLED:-1}
       WEB_SEARCH_TIMEOUT: ${WEB_SEARCH_TIMEOUT:-12}
       WEB_SEARCH_MODE: ${WEB_SEARCH_MODE:-balanced}
