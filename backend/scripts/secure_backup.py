@@ -19,6 +19,7 @@ import shutil
 import sqlite3
 import tarfile
 import tempfile
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -68,10 +69,11 @@ def _stage_data(data_dir: Path, stage: Path) -> dict[str, str]:
         if path.suffix.lower() in {'.sqlite3', '.sqlite', '.db'}:
             # SQLite hot-backup API copies a consistent state including WAL.
             try:
-                source = sqlite3.connect(f'file:{path.as_posix()}?mode=ro', uri=True, timeout=30)
-                with source, sqlite3.connect(target, timeout=30) as destination:
+                with (
+                    closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=30)) as source,
+                    closing(sqlite3.connect(target, timeout=30)) as destination,
+                ):
                     source.backup(destination, pages=128, sleep=0.05)
-                source.close()
             except sqlite3.DatabaseError as exc:
                 raise ValueError('SQLite backup failed; no archive was created') from exc
         else:

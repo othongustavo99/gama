@@ -52,11 +52,23 @@ async def test_public_readiness_returns_only_generic_status(monkeypatch):
     assert (await main.readiness()) == {'status': 'ready'}
 
 
-def test_admin_ops_uses_existing_admin_authorization():
-    matches = [r for r in app.routes if getattr(r, 'path', '') == '/admin/ops']
-    assert matches, 'Ops router not registered'
-    deps = matches[0].dependant.dependencies
-    assert any(getattr(d.call, '__name__', '') == 'require_admin' for d in deps)
+@pytest.mark.asyncio
+async def test_admin_ops_uses_existing_admin_authorization(monkeypatch, tmp_path):
+    from app.core.identity import current_user_id
+    from app.security import settings
+
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    monkeypatch.setenv('GAMA_REQUIRE_AUTH', '1')
+    monkeypatch.setenv('GAMA_ADMIN_GOOGLE_EMAILS', 'ops@example.test')
+    monkeypatch.setattr(settings, 'GAMA_API_KEY', 'test-key')
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url='http://test', headers={'X-API-Key': 'test-key'}) as client:
+        monkeypatch.setitem(app.dependency_overrides, current_user_id, lambda: 'google_email_member@example.test')
+        assert (await client.get('/admin/ops')).status_code == 403
+        monkeypatch.setitem(app.dependency_overrides, current_user_id, lambda: 'google_email_ops@example.test')
+        response = await client.get('/admin/ops')
+        assert response.status_code == 200
+        assert 'runtime' in response.json()
 
 
 def test_encrypted_backup_sqlite_and_recovery(tmp_path):

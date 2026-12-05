@@ -11,6 +11,8 @@ import hashlib
 import os
 import secrets
 import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
@@ -39,10 +41,16 @@ def _db_path() -> Path:
     return Path(os.getenv("DATA_DIR", "/data")) / "gama_usage_ledger.sqlite3"
 
 
-def _connect() -> sqlite3.Connection:
+@contextmanager
+def _connect() -> Iterator[sqlite3.Connection]:
     path = _db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=10)
+    with closing(sqlite3.connect(path, timeout=10)) as db, db:
+        _ensure_schema(db)
+        yield db
+
+
+def _ensure_schema(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA busy_timeout=10000")
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("""CREATE TABLE IF NOT EXISTS usage_events (
@@ -58,7 +66,6 @@ def _connect() -> sqlite3.Connection:
         reservation_id TEXT PRIMARY KEY, owner TEXT NOT NULL, day TEXT NOT NULL,
         reserved_microunits INTEGER NOT NULL, created_at TEXT NOT NULL
     )""")
-    return db
 
 
 def _count(value) -> int:

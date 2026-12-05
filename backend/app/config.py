@@ -54,12 +54,15 @@ class Settings:
         if m.strip()
     ]
 
-    CONVERSATION_MODEL = os.getenv("CONVERSATION_MODEL", _DEFAULT_MODEL).strip()
-    CODING_MODEL = os.getenv("CODING_MODEL", "z-ai/glm-5.3-flash").strip()
+    OLLAMA_DEFAULT_MODEL = os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:1.5b").strip()
+    _CHAT_DEFAULT = OLLAMA_DEFAULT_MODEL if PROVIDER == "ollama" else _DEFAULT_MODEL
+    _CODE_DEFAULT = OLLAMA_DEFAULT_MODEL if PROVIDER == "ollama" else "z-ai/glm-5.3-flash"
+    CONVERSATION_MODEL = os.getenv("CONVERSATION_MODEL", _CHAT_DEFAULT).strip()
+    CODING_MODEL = os.getenv("CODING_MODEL", _CODE_DEFAULT).strip()
     # Oficina · Programar (GLM Flash no OpenRouter). Sobrescreva via env se o slug mudar.
     OFICINA_CODING_MODEL = os.getenv(
         "OFICINA_CODING_MODEL",
-        "z-ai/glm-5.3-flash",
+        _CODE_DEFAULT,
     ).strip()
 
     # ── Ollama (opcional / legado / local) ────────────────────────────
@@ -68,7 +71,6 @@ class Settings:
         "http://127.0.0.1:11434",
     ).strip().rstrip("/")
     OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "24h").strip() or "24h"
-    OLLAMA_DEFAULT_MODEL = os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:1.5b").strip()
     OLLAMA_MODELS = [
         m.strip()
         for m in os.getenv("OLLAMA_MODELS", OLLAMA_DEFAULT_MODEL).split(",")
@@ -92,7 +94,7 @@ class Settings:
     SERPER_API_KEY = os.getenv("SERPER_API_KEY", "").strip()
     TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "").strip()
 
-    VISION_MODEL = os.getenv("VISION_MODEL", _DEFAULT_MODEL).strip()
+    VISION_MODEL = os.getenv("VISION_MODEL", _CHAT_DEFAULT).strip()
 
     # Opcional: modelo barato para enriquecer briefings curtos de mídia.
     GAMA_MEDIA_PROMPT_DIRECTOR_ENABLED = env_bool("GAMA_MEDIA_PROMPT_DIRECTOR_ENABLED", True)

@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from app import config
 from app.config import Settings
 from app.core.conversations import ConversationStore
 from app.routes.chat import _safe_artifacts_json, _resolve_chat_model
@@ -35,6 +37,14 @@ class Phase1ModelsArtifactsTests(unittest.TestCase):
             self.assertEqual(_resolve_chat_model('anything', 'trabalhar'), Settings.CODING_MODEL)
             self.assertEqual(_resolve_chat_model('anything', 'oficina_programar'), Settings.OFICINA_CODING_MODEL)
             self.assertEqual(_resolve_chat_model('custom', 'oficina_imagem'), 'custom')
+
+    def test_local_modes_use_the_installed_ollama_model_by_default(self):
+        env = {'LLM_PROVIDER': 'ollama', 'OLLAMA_DEFAULT_MODEL': 'local-test:3b'}
+        with patch.dict(os.environ, env, clear=True):
+            local = runpy.run_path(config.__file__)['settings']
+        self.assertEqual(local.allowed_models, ['local-test:3b'])
+        for model in (local.CONVERSATION_MODEL, local.CODING_MODEL, local.OFICINA_CODING_MODEL, local.VISION_MODEL):
+            self.assertEqual(model, 'local-test:3b')
 
     def test_artifact_metadata_round_trip_with_message_upsert(self):
         meta = [{'artifact_id': 'video_abc123', 'kind': 'video', 'filename': 'video.mp4'}]

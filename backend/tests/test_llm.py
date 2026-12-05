@@ -2,14 +2,11 @@ import asyncio
 import json
 import os
 import sys
-import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
-os.environ["DATA_DIR"] = tempfile.mkdtemp()
-os.environ["OPENROUTER_API_KEY"] = "test-key"
-os.environ["LLM_RETRIES"] = "2"
 import _httpx_stub  # noqa: F401,E402
 import httpx  # noqa: E402
 
@@ -118,7 +115,10 @@ class FakeClient:
 class ChatOnceTest(unittest.TestCase):
     def setUp(self):
         self.client = llm_mod.LLMClient()
-        llm_mod.asyncio_sleep = None
+        settings = patch.multiple(llm_mod.settings, PROVIDER="openrouter", OPENROUTER_API_KEY="test-key",
+                                  LLM_RETRIES=2, MAX_OUTPUT_TOKENS=4096)
+        settings.start()
+        self.addCleanup(settings.stop)
 
         async def no_sleep(_):
             return None
