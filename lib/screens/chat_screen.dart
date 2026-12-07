@@ -6,6 +6,7 @@ import 'dart:ui';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:speech_to_text/speech_to_text.dart';
@@ -334,6 +335,7 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _failedRequestRetryable = true;
   bool _firstTokenReceived = false;
   Message? _regeneratingAssistantMessage;
+  String? _lastAttemptId;
   Message? _regeneratingUserMessage;
   String? _retryRawText;
   List<ProcessedAttachment> _retryAttachments = <ProcessedAttachment>[];
@@ -1828,7 +1830,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
     final assistant = _messages[assistantIndex];
     // Salva a versão selecionada antes de criar outra variante.
-    await _service.updateMessageContent(assistant, assistant.content);
+    if (assistant.isInBox) {
+      await _service.updateMessageContent(assistant, assistant.content);
+    }
     assistant.beginNewVariant();
     setState(() {
       _controller.text = _rawUserPrompt(prompt);
@@ -3079,13 +3083,12 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     }
     final failedId = _failedAssistantMessageId!;
+    final retryAttemptId = _lastAttemptId;
     final failedIndex = _messages.indexWhere((m) => m.id == failedId);
     if (failedIndex < 0) return;
     final failedMessage = _messages[failedIndex];
 
-    if (failedMessage.variants.isNotEmpty &&
-        failedIndex > 0 &&
-        _messages[failedIndex - 1].isUser) {
+    if (failedIndex > 0 && _messages[failedIndex - 1].isUser) {
       final prompt = _messages[failedIndex - 1];
       final rawText = _retryRawText ?? _rawUserPrompt(prompt);
       List<ProcessedAttachment> attachments;
@@ -3097,9 +3100,14 @@ class _ChatScreenState extends State<ChatScreen> {
         _showActionError(e, stack, acao: 'recuperar os anexos');
         return;
       }
-      if (!mounted) return;
-      await _service.updateMessageContent(failedMessage, failedMessage.content);
-      failedMessage.beginNewVariant();
+      if (!mounted || _failedAssistantMessageId != failedId || _isLoading) return;
+      if (retryAttemptId == null && failedMessage.content.isNotEmpty) {
+        if (failedMessage.isInBox) {
+          await _service.updateMessageContent(failedMessage, failedMessage.content);
+          if (!mounted || _failedAssistantMessageId != failedId || _isLoading) return;
+        }
+        failedMessage.beginNewVariant();
+      }
       setState(() {
         _failedAssistantMessageId = null;
         _chatErrorMessage = null;
@@ -3110,38 +3118,19 @@ class _ChatScreenState extends State<ChatScreen> {
         _regeneratingAssistantMessage = failedMessage;
         _regeneratingUserMessage = prompt;
       });
-      await _sendMessage();
-      return;
+      await _sendMessage(retryAttemptId: retryAttemptId);
     }
-
-    final rawText = _retryRawText ?? '';
-    final attachments = List<ProcessedAttachment>.from(_retryAttachments);
-    final start = failedIndex > 0 && _messages[failedIndex - 1].isUser
-        ? failedIndex - 1
-        : failedIndex;
-    final removed = _messages.sublist(start, failedIndex + 1);
-    setState(() {
-      _messages.removeRange(start, failedIndex + 1);
-      _failedAssistantMessageId = null;
-      _chatErrorMessage = null;
-      _controller.text = rawText;
-      _attachments
-        ..clear()
-        ..addAll(attachments);
-    });
-    await _service.deleteMessages(removed);
-    await _sendMessage();
   }
 
   /// Ponto único de entrada para botão, Enter, sugestões e ditado.
   /// Falhas antes do stream (preferências, Hive etc.) também devem ser
   /// visíveis: no Windows eram exceções fora do catch da geração.
-  Future<void> _sendMessage() async {
+  Future<void> _sendMessage({String? retryAttemptId}) async {
     if (_submittingMessage || _isLoading || _waitingForAttachment) return;
     _submittingMessage = true;
     final originalDraft = _controller.text;
     try {
-      await _sendMessageImpl();
+      await _sendMessageImpl(retryAttemptId: retryAttemptId);
     } catch (error, stack) {
       logSwallowed(error, stack, context: 'preparar o envio');
       _stopGenerationClock();
@@ -3168,7 +3157,7 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _sendMessageImpl() async {
+  Future<void> _sendMessageImpl({String? retryAttemptId}) async {
     if (_isLoading || _waitingForAttachment) return;
 
     // Continuidade visual: a API precisa receber os bytes da imagem de
@@ -3360,6 +3349,8 @@ class _ChatScreenState extends State<ChatScreen> {
                 : _encodeAttachmentMetadata(rawText, pending),
           );
 
+    final generationEpoch = _generation.start();
+    _lastAttemptId = null;
     if (!isRegeneration) {
       setState(() {
         _messages.add(userMessage);
@@ -3383,8 +3374,8 @@ class _ChatScreenState extends State<ChatScreen> {
         _streamPhase = 'thinking';
       });
     }
+    if (!mounted || !_generation.isCurrent(generationEpoch)) return;
     _startGenerationClock();
-    if (!mounted) return;
     _controller.clear();
     _speechConfirmed = '';
     _speechPartial = '';
@@ -3399,6 +3390,8 @@ class _ChatScreenState extends State<ChatScreen> {
             content: '',
             conversationId: widget.conversationId,
           );
+    final attemptId = retryAttemptId ?? const Uuid().v4();
+    _lastAttemptId = attemptId;
     assistantMessage.isTruncated = false;
     assistantMessage.sources = const <Map<String, dynamic>>[];
     _truncatedMessageIds.remove(assistantMessage.id);
@@ -3427,9 +3420,10 @@ class _ChatScreenState extends State<ChatScreen> {
         // Checkpoint de recuperação é auxiliar, não pré-requisito do chat.
         logSwallowed(error, stack, context: 'checkpoint da geração');
       }
+      if (!mounted || !_generation.isCurrent(generationEpoch)) return;
       final apiMessages = <Message>[
         for (final m in _messages)
-          if (m.content.isNotEmpty)
+          if (m.content.isNotEmpty && m.id != assistantMessage.id)
             m.id == userMessage.id
                 ? Message(
                     id: m.id,
@@ -3474,9 +3468,9 @@ class _ChatScreenState extends State<ChatScreen> {
             : null,
         conversationId: widget.conversationId,
         assistantMessageId: assistantMessage.id,
+        generationAttemptId: attemptId,
       );
 
-      final generationEpoch = _generation.start();
       // TTS explícito e TTS automático usam a mesma sincronização incremental
       // durante a geração, sem esperar toda a resposta ficar pronta.
       if (voiceRequested && oficina == null && willSpeak) {
@@ -3496,6 +3490,7 @@ class _ChatScreenState extends State<ChatScreen> {
           _liveSpeech = null;
         }
       }
+      if (!mounted || !_generation.isCurrent(generationEpoch)) return;
       _streamSubscription = stream.listen(
         (event) {
           if (!_generation.isCurrent(generationEpoch)) return;
@@ -3698,6 +3693,7 @@ class _ChatScreenState extends State<ChatScreen> {
             latestAssistant?.discardCurrentVariant();
             if (mounted) {
               setState(() {
+                _lastAttemptId = null;
                 _isLoading = false;
                 _streamPhase = '';
                 _failedAssistantMessageId = latestAssistant?.id;
@@ -3760,7 +3756,7 @@ class _ChatScreenState extends State<ChatScreen> {
               final pendingWrite = _assistantPersistence;
               if (pendingWrite != null) await pendingWrite;
               if (!_generation.isCurrent(generationEpoch)) return;
-              if (isRegeneration || assistantToSave.isInBox) {
+              if (assistantToSave.isInBox) {
                 await _service.updateMessageContent(
                   assistantToSave,
                   assistantToSave.content,
@@ -3893,6 +3889,7 @@ class _ChatScreenState extends State<ChatScreen> {
           if (mounted) {
             setState(() {
               _failedAssistantMessageId = failed?.id;
+              if (e is ChatApiException && e.attemptFinished) _lastAttemptId = null;
               _chatErrorMessage = friendly;
               _failedRequestRetryable = e is! ChatApiException || e.retryable;
               _isLoading = false;
@@ -3945,13 +3942,16 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _cancelRemoteGeneration(String id) async {
+  Future<void> _cancelRemoteGeneration(String id, String attemptId) async {
     try {
-      await _ollama.cancelChatGeneration(id);
-      await ConversationSyncService.instance.clearPendingGeneration(id);
+      if (await _ollama.cancelChatGeneration(id, attemptId: attemptId)) {
+        await ConversationSyncService.instance.clearPendingGeneration(id);
+        return;
+      }
     } catch (error, stack) {
       logSwallowed(error, stack, context: 'cancelar a geração');
     }
+    if (mounted) _snack('Geração parada no aparelho. O servidor ainda não confirmou o cancelamento.');
   }
 
   Future<void> _stopGenerationNow() async {
@@ -3966,8 +3966,9 @@ class _ChatScreenState extends State<ChatScreen> {
     final activeAssistant = _messages.isNotEmpty && _messages.last.isAssistant
         ? _messages.last
         : null;
-    final remoteCancellation = wasGenerating && activeAssistant != null
-        ? _cancelRemoteGeneration(activeAssistant.id)
+    final attemptId = _lastAttemptId;
+    final remoteCancellation = wasGenerating && activeAssistant != null && attemptId != null
+        ? _cancelRemoteGeneration(activeAssistant.id, attemptId)
         : null;
     try {
       await subscription?.cancel();

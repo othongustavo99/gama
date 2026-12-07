@@ -81,7 +81,8 @@ class ChatStreamEvent {
 class ChatApiException implements Exception {
   final String message;
   final bool retryable;
-  const ChatApiException(this.message, {this.retryable = true});
+  final bool attemptFinished;
+  const ChatApiException(this.message, {this.retryable = true, this.attemptFinished = false});
 
   @override
   String toString() => message;
@@ -122,6 +123,12 @@ ChatApiException _friendlyDioException(DioException error) {
   if (status == 429) {
     return const ChatApiException(
       'O servidor está ocupado ou atingiu o limite de requisições. Aguarde um pouco e tente novamente.',
+    );
+  }
+  if (status == 409) {
+    return ChatApiException(
+      boundedDetail ?? 'A geração já foi recebida. Confira o histórico da conversa.',
+      retryable: false,
     );
   }
   if (error.type == DioExceptionType.connectionTimeout ||
@@ -305,20 +312,16 @@ class OllamaService {
     }
   }
 
-  Future<void> cancelChatGeneration(String assistantMessageId) async {
-    if (assistantMessageId.isEmpty) return;
-    try {
-      await _client().post(
-        '/chat/cancel/${Uri.encodeComponent(assistantMessageId)}',
-        options: Options(
-          receiveTimeout: const Duration(seconds: 5),
-          sendTimeout: const Duration(seconds: 5),
-        ),
-      );
-    } catch (error, stack) {
-      logSwallowed(error, stack);
-      // Cancelamento local continua funcionando se o backend estiver offline.
-    }
+  Future<bool> cancelChatGeneration(String assistantMessageId, {String? attemptId}) async {
+    final response = await _client().post(
+      '/chat/cancel/${Uri.encodeComponent(assistantMessageId)}',
+      queryParameters: {'generation_attempt_id': ?attemptId},
+      options: Options(
+        receiveTimeout: const Duration(seconds: 5),
+        sendTimeout: const Duration(seconds: 5),
+      ),
+    );
+    return response.data is Map && response.data['ok'] == true;
   }
 
   String _latestUserMessageText(List<Message> messages) {
@@ -358,6 +361,7 @@ class OllamaService {
     /// ID da conversa no app — mantém project_id/ZIP entre mensagens.
     String? conversationId,
     String? assistantMessageId,
+    String? generationAttemptId,
     String? imageAspectRatio,
     String? imageStyle,
     int? videoDuration,
@@ -420,6 +424,7 @@ class OllamaService {
             'conversation_id': conversationId,
           if (assistantMessageId != null && assistantMessageId.isNotEmpty)
             'assistant_message_id': assistantMessageId,
+          'generation_attempt_id': ?generationAttemptId,
         },
         options: Options(
           responseType: ResponseType.stream,
@@ -516,20 +521,23 @@ class OllamaService {
         );
       }
       if (lowerError.contains('429') || lowerError.contains('rate limit')) {
-        throw const ChatApiException(
+        throw ChatApiException(
           'O servidor está ocupado ou atingiu o limite de requisições. Aguarde um pouco e tente novamente.',
+          attemptFinished: json['done'] == true,
         );
       }
       if (error.isNotEmpty) {
         throw ChatApiException(
           error,
           retryable: !lowerError.contains('limite'),
+          attemptFinished: json['done'] == true,
         );
       }
       throw ChatApiException(
         detail.isNotEmpty
             ? detail
             : 'A $kAppName não conseguiu concluir a resposta. Tente novamente.',
+        attemptFinished: json['done'] == true,
       );
     }
 

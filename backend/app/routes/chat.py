@@ -66,7 +66,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 gama = GamaCore()
 _background_memory_tasks: set[asyncio.Task] = set()
-_background_generation_tasks: dict[tuple[str, str], tuple[asyncio.Task, asyncio.Event]] = {}
+_background_generation_tasks: dict[tuple[str, str], tuple[asyncio.Task, asyncio.Event, str]] = {}
 
 
 def _commercial_artifact_build(user_id: str, builder):
@@ -1004,14 +1004,20 @@ async def list_models():
 async def cancel_chat_generation(
     assistant_message_id: str,
     user_id: str = Depends(current_user_id),
+    generation_attempt_id: str | None = None,
 ):
     key = (user_id, assistant_message_id)
     active = _background_generation_tasks.get(key)
-    if active is not None:
-        task, user_cancelled = active
+    expected_attempt = generation_attempt_id or assistant_message_id
+    if active is None:
+        return {"ok": False}
+    task, user_cancelled, running_attempt = active
+    if task.done() or expected_attempt != running_attempt:
+        return {"ok": False}
+    if not user_cancelled.is_set():
         user_cancelled.set()
         task.cancel()
-    return {"ok": active is not None}
+    return {"ok": True}
 
 
 @router.post("/chat")
@@ -1028,9 +1034,10 @@ async def chat(
     # Uma queda do aplicativo não cancela imediatamente uma geração remota.
     # Se o usuário tocar em "Tentar novamente" antes de terminar, não faça
     # uma segunda chamada paga com o MESMO ID enquanto a primeira ainda roda.
-    attempt_id = (request.assistant_message_id or "").strip()
-    if attempt_id:
-        existing = _background_generation_tasks.get((user_id, attempt_id))
+    assistant_id = (request.assistant_message_id or "").strip() or uuid.uuid4().hex
+    attempt_id = request.generation_attempt_id or assistant_id
+    if request.assistant_message_id:
+        existing = _background_generation_tasks.get((user_id, assistant_id))
         if existing is not None and not existing[0].done():
             raise HTTPException(
                 409,
@@ -2262,7 +2269,7 @@ async def chat(
         queue = asyncio.Queue(maxsize=8)
         client_disconnected = asyncio.Event()
         user_cancelled = asyncio.Event()
-        assistant_id = getattr(request, "assistant_message_id", None) or uuid.uuid4().hex
+        stream_closed = asyncio.Event()
         conversation_id = getattr(request, "conversation_id", None)
         try:
             journal = long_jobs.start(user_id, conversation_id=conversation_id or "", message_id=assistant_id)
@@ -2290,6 +2297,7 @@ async def chat(
             had_error = False
             cancelled = False
             heartbeat = asyncio.create_task(keep_job_alive())
+            _background_generation_tasks[task_key] = (asyncio.current_task(), user_cancelled, attempt_id)
             try:
                 async for chunk in stream_with_meta():
                     for line in chunk.splitlines():
@@ -2342,6 +2350,7 @@ async def chat(
                 logger.exception("background chat generation failed")
             finally:
                 heartbeat.cancel()
+                _background_generation_tasks.pop(task_key, None)
                 final_status = ("cancelled" if user_cancelled.is_set()
                                 else "interrupted" if cancelled or not saw_done
                                 else "failed" if had_error else "completed")
@@ -2352,7 +2361,7 @@ async def chat(
                     not user_cancelled.is_set()
                     and not (current_task and current_task.cancelling())
                 ):
-                    await asyncio.sleep(2)
+                    await stream_closed.wait()
                 if (
                     client_disconnected.is_set()
                     and not user_cancelled.is_set()
@@ -2400,17 +2409,10 @@ async def chat(
                 journal_update(phase=phase_state[0])
 
         phase_state = ["thinking"]
-        task = asyncio.create_task(produce())
         task_key = (user_id, assistant_id)
-        _background_generation_tasks[task_key] = (task, user_cancelled)
-
-        def remove_generation_task(completed_task):
-            current = _background_generation_tasks.get(task_key)
-            if current is not None and current[0] is completed_task:
-                _background_generation_tasks.pop(task_key, None)
+        task = asyncio.create_task(produce())
 
         admission.transfer_to_producer()
-        task.add_done_callback(remove_generation_task)
         task.add_done_callback(lambda _task: admission.release())
         completed = False
         try:
@@ -2421,6 +2423,9 @@ async def chat(
                     break
                 yield chunk
         finally:
+            stream_closed.set()
+            if completed and not user_cancelled.is_set():
+                await asyncio.shield(task)
             if not completed:
                 client_disconnected.set()
                 # Desbloqueia um produtor aguardando vaga na fila; novos
@@ -2433,7 +2438,7 @@ async def chat(
     # Fase 3K: reserve the ID synchronously, before the StreamingResponse body
     # begins. Two simultaneous HTTP requests cannot pass the old task-only check.
     try:
-        admission = chat_admissions.reserve(user_id, attempt_id)
+        admission = chat_admissions.reserve(user_id, assistant_id)
     except AdmissionRejected as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
     except ValueError as exc:
@@ -2442,8 +2447,7 @@ async def chat(
     commercial_chat_hold = None
     try:
         if not direct_media_request:
-            message_key = (request.assistant_message_id or uuid.uuid4().hex)
-            operation_id = "chat-" + hashlib.sha256((user_id + ":" + message_key).encode()).hexdigest()[:40]
+            operation_id = "chat-" + hashlib.sha256((user_id + ":" + attempt_id).encode()).hexdigest()[:40]
             try:
                 commercial_chat_hold = reserve_feature(user_id, "chat", operation_id)
             except FeatureLimitReached as exc:
@@ -2457,10 +2461,12 @@ async def chat(
         raise
 
     async def admitted_stream():
+        events = stream_for_client()
         try:
-            async for chunk in stream_for_client():
+            async for chunk in events:
                 yield chunk
         finally:
+            await events.aclose()
             # After task creation, keep the slot until paid background work ends
             # even if the client disconnects. Otherwise release early failures.
             if not admission.producer_started:
