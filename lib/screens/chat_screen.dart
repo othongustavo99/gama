@@ -30,6 +30,7 @@ import '../core/design_tokens.dart';
 import '../core/constants.dart';
 import '../core/image_reference_intent.dart';
 import '../models/message.dart';
+import '../models/pending_generation.dart';
 import '../models/code_artifact.dart';
 import '../models/oficina_kind.dart';
 import '../services/attachment_service.dart';
@@ -37,6 +38,7 @@ import '../services/conversation_service.dart';
 import '../services/conversation_sync_service.dart';
 import '../services/memory_service.dart';
 import '../services/local_account_scope.dart';
+import '../services/identity_service.dart';
 import '../services/ollama_service.dart';
 import 'library_screen.dart';
 import 'settings_screen.dart';
@@ -354,6 +356,8 @@ class _ChatScreenState extends State<ChatScreen> {
     if (widget.initialPrompt != null) _controller.text = widget.initialPrompt!;
     _imageSettingsReady = _loadImageSettings();
     _loadMessages();
+    ConversationSyncService.instance.recoveredMessage.addListener(_onRecoveredConversation);
+    unawaited(ConversationSyncService.instance.syncPendingGenerations());
     _controller.addListener(_queueDraftSave);
     _controller.addListener(_updateSlashSuggestions);
     unawaited(_restoreDraft());
@@ -1325,6 +1329,8 @@ class _ChatScreenState extends State<ChatScreen> {
   void didUpdateWidget(covariant ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.conversationId != widget.conversationId) {
+      ConversationSyncService.instance.releaseGeneration(_lastAttemptId);
+      _lastAttemptId = null;
       _manualSpeechEpoch++;
       _speechReveal.reset();
       _voiceReplyDisplayMessageId = null;
@@ -1358,7 +1364,21 @@ class _ChatScreenState extends State<ChatScreen> {
       }
       _isListening = false;
       _loadMessages();
+      unawaited(ConversationSyncService.instance.syncPendingGenerations());
     }
+  }
+
+  void _onRecoveredConversation() {
+    final recovered = ConversationSyncService.instance.recoveredMessage.value;
+    if (!mounted || _isLoading || recovered.conversation != widget.conversationId) return;
+    if (_failedAssistantMessageId == recovered.message) {
+      _failedAssistantMessageId = null;
+      _lastAttemptId = null;
+      _chatErrorMessage = null;
+      _retryRawText = null;
+      _retryAttachments = <ProcessedAttachment>[];
+    }
+    _loadMessages();
   }
 
   void _loadMessages() {
@@ -3414,6 +3434,7 @@ class _ChatScreenState extends State<ChatScreen> {
             .trackPendingGeneration(
               conversationId: widget.conversationId,
               assistantMessageId: assistantMessage.id,
+              attemptId: attemptId,
             )
             .timeout(const Duration(seconds: 5));
       } catch (error, stack) {
@@ -3469,6 +3490,8 @@ class _ChatScreenState extends State<ChatScreen> {
         conversationId: widget.conversationId,
         assistantMessageId: assistantMessage.id,
         generationAttemptId: attemptId,
+        assistantCreatedAt: oficina == null && imagePayload.isEmpty && IdentityService.instance.provider == 'google'
+            ? assistantMessage.timestamp : null,
       );
 
       // TTS explícito e TTS automático usam a mesma sincronização incremental
@@ -3505,6 +3528,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 _service.updateMessageContent(
                   truncatedMessage,
                   truncatedMessage.content,
+                  sync: false,
                 ),
               );
             }
@@ -3553,6 +3577,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 _service.updateMessageContent(
                   sourceMessage,
                   sourceMessage.content,
+                  sync: false,
                 ),
               );
             }
@@ -3587,6 +3612,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   _service.updateMessageContent(
                     _messages.last,
                     _messages.last.content,
+                    sync: false,
                   ),
                 );
               }
@@ -3707,6 +3733,7 @@ class _ChatScreenState extends State<ChatScreen> {
             }
             await ConversationSyncService.instance.clearPendingGeneration(
               assistantMessage.id,
+              attemptId: attemptId,
             );
             if (!_generation.isCurrent(generationEpoch)) return;
             _regeneratingAssistantMessage = null;
@@ -3766,6 +3793,7 @@ class _ChatScreenState extends State<ChatScreen> {
               }
               await ConversationSyncService.instance.clearPendingGeneration(
                 assistantToSave.id,
+                attemptId: attemptId,
               );
               // A resposta já está no Hive antes de iniciar qualquer TTS.
               if (!_generation.isCurrent(generationEpoch)) return;
@@ -3805,6 +3833,7 @@ class _ChatScreenState extends State<ChatScreen> {
               _regeneratingUserMessage = null;
             } catch (e, stack) {
               logSwallowed(e, stack, context: 'concluir a resposta');
+              ConversationSyncService.instance.releaseGeneration(attemptId);
               if (!_generation.isCurrent(generationEpoch)) return;
               // Se o áudio falhar, ainda mostramos a resposta completa para
               // não perder a mensagem que o servidor já gerou.
@@ -3875,9 +3904,9 @@ class _ChatScreenState extends State<ChatScreen> {
               if (pendingWrite != null) await pendingWrite;
               if (!_generation.isCurrent(generationEpoch)) return;
               if (failed.isInBox) {
-                await _service.updateMessageContent(failed, partial);
+                await _service.updateMessageContent(failed, partial, sync: false);
               } else {
-                await _service.addMessage(failed);
+                await _service.addMessage(failed, sync: false);
               }
             } catch (persistError) {
               debugPrint(
@@ -3902,11 +3931,14 @@ class _ChatScreenState extends State<ChatScreen> {
           }
           _regeneratingAssistantMessage = null;
           _regeneratingUserMessage = null;
+          ConversationSyncService.instance.releaseGeneration(attemptId);
+          unawaited(ConversationSyncService.instance.syncPendingGenerations());
         },
         cancelOnError: true,
       );
     } catch (e, stack) {
       logSwallowed(e, stack, context: 'enviar a mensagem');
+      ConversationSyncService.instance.releaseGeneration(attemptId);
       _stopGenerationClock();
       if (!mounted) return;
       final friendly = e is ChatApiException
@@ -3943,9 +3975,15 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _cancelRemoteGeneration(String id, String attemptId) async {
+    final scope = _service.activeScope;
     try {
+      await ConversationSyncService.instance.markCancellation(id, attemptId);
+    } catch (error, stack) {
+      logSwallowed(error, stack, context: 'salvar pedido de cancelamento');
+    }
+    try {
+      if (!_service.ownsScope(scope)) return;
       if (await _ollama.cancelChatGeneration(id, attemptId: attemptId)) {
-        await ConversationSyncService.instance.clearPendingGeneration(id);
         return;
       }
     } catch (error, stack) {
@@ -3981,7 +4019,6 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (error, stack) {
       logSwallowed(error, stack, context: 'parar áudio');
     }
-    await remoteCancellation;
     if (!mounted || !_generation.isCurrent(stopEpoch)) return;
     final lastMessage = wasGenerating ? activeAssistant : null;
     if (lastMessage != null) {
@@ -3999,9 +4036,10 @@ class _ChatScreenState extends State<ChatScreen> {
             await _service.updateMessageContent(
               lastMessage,
               lastMessage.content,
+              sync: false,
             );
           } else {
-            await _service.addMessage(lastMessage);
+            await _service.addMessage(lastMessage, sync: false);
           }
         } catch (error, stack) {
           logSwallowed(error, stack, context: 'salvar resposta interrompida');
@@ -4032,6 +4070,11 @@ class _ChatScreenState extends State<ChatScreen> {
       _isLoading = false;
       _streamPhase = '';
     });
+    ConversationSyncService.instance.releaseGeneration(attemptId);
+    if (remoteCancellation != null) {
+      await remoteCancellation;
+      await ConversationSyncService.instance.syncPendingGenerations();
+    }
   }
 
   Future<void> _clearCurrentConversation() async {
@@ -4085,6 +4128,8 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    ConversationSyncService.instance.recoveredMessage.removeListener(_onRecoveredConversation);
+    ConversationSyncService.instance.releaseGeneration(_lastAttemptId);
     _windowsStopController?.detach(this);
     _manualSpeechEpoch++;
     if (_isSpeaking || TtsService.instance.isBusy) {
@@ -4534,6 +4579,29 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                   ),
                 // Messages
+                if (!_isLoading)
+                  ValueListenableBuilder<Map<String, PendingGeneration>>(
+                    valueListenable: ConversationSyncService.instance.generationNotices,
+                    builder: (context, entries, _) {
+                      final notice = entries.entries.where(
+                        (e) => e.value.conversation == widget.conversationId,
+                      ).lastOrNull;
+                      if (notice == null) return const SizedBox.shrink();
+                      return ListTile(
+                        dense: true,
+                        title: Text(notice.value.description),
+                        trailing: notice.value.terminal || const {'unknown', 'unconfirmed'}.contains(notice.value.status)
+                            ? IconButton(
+                                tooltip: notice.value.terminal ? 'Dispensar aviso' : 'Encerrar verificação desta tentativa',
+                                icon: const Icon(Icons.close),
+                                onPressed: () => ConversationSyncService.instance.clearPendingGeneration(
+                                  notice.key, attemptId: notice.value.attempt,
+                                ),
+                              )
+                            : null,
+                      );
+                    },
+                  ),
                 Expanded(
                   child: Stack(
                     children: [

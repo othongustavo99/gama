@@ -62,6 +62,12 @@ def _connect() -> sqlite3.Connection:
         error TEXT NOT NULL DEFAULT ''
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS idx_jobs_owner ON jobs(owner, created_at DESC)")
+    db.execute("PRAGMA foreign_keys=ON")
+    db.execute("""CREATE TABLE IF NOT EXISTS job_attempts (
+        job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+        attempt_id TEXT NOT NULL
+    )""")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_job_attempt_id ON job_attempts(attempt_id)")
     return db
 
 
@@ -76,7 +82,8 @@ def _public(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def start(user_id: str, *, conversation_id: str = "", message_id: str = "") -> dict[str, Any]:
+def start(user_id: str, *, conversation_id: str = "", message_id: str = "",
+          attempt_id: str | None = None) -> dict[str, Any]:
     from .account_privacy import deletion_status
     if deletion_status(user_id) != "active":
         raise PermissionError("Conta excluída")
@@ -89,6 +96,8 @@ def start(user_id: str, *, conversation_id: str = "", message_id: str = "") -> d
             (id,owner,kind,status,phase,conversation_id,message_id,created_at,updated_at)
             VALUES (?,?, 'chat', 'running', 'thinking', ?,?,?,?)""",
             (job_id, _owner(user_id), str(conversation_id)[:128], str(message_id)[:128], now, now))
+        if attempt_id:
+            db.execute("INSERT INTO job_attempts VALUES (?, ?)", (job_id, attempt_id))
     return get(user_id, job_id) or {}
 
 
@@ -126,6 +135,19 @@ def list_jobs(user_id: str, limit: int = 40) -> list[dict[str, Any]]:
         rows = db.execute("SELECT * FROM jobs WHERE owner=? ORDER BY created_at DESC LIMIT ?",
                           (_owner(user_id), min(max(int(limit), 1), 100))).fetchall()
     return [_public(row) for row in rows]
+
+
+def for_attempt(user_id: str, attempt_id: str) -> dict[str, Any] | None:
+    with _LOCK, _transaction() as db:
+        row = db.execute("""SELECT j.* FROM jobs j JOIN job_attempts a ON a.job_id=j.id
+                            WHERE j.owner=? AND a.attempt_id=?
+                            ORDER BY j.created_at DESC, j.rowid DESC LIMIT 1""",
+                         (_owner(user_id), attempt_id)).fetchone()
+    if not row:
+        return None
+    item = _public(row)
+    return {**item, "attempt_id": attempt_id,
+            "status_is_estimate": row["status"] != item["status"]}
 
 
 def delete_user(user_id: str) -> bool:

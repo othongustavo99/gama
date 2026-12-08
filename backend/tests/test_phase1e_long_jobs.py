@@ -38,13 +38,15 @@ def test_persists_after_reconnect_and_isolates_accounts(journal_data):
 
 
 def test_stale_running_task_is_displayed_as_uncertain_not_complete(journal_data):
-    a = long_jobs.start("alice")
+    a = long_jobs.start("alice", attempt_id="stale")
     with sqlite3.connect(journal_data / "gama_long_jobs.sqlite3") as db:
         db.execute("UPDATE jobs SET updated_at=? WHERE id=?", (int(time.time()) - 180, a["id"]))
     assert long_jobs.get("alice", a["id"])["status"] == "interrupted"
     assert long_jobs.get("alice", a["id"])["phase"] == "connection_lost"
+    assert long_jobs.for_attempt("alice", "stale")["status_is_estimate"]
     assert long_jobs.update("alice", a["id"], phase="thinking")
     assert long_jobs.get("alice", a["id"])["status"] == "running"
+    assert not long_jobs.for_attempt("alice", "stale")["status_is_estimate"]
 
 
 def test_account_deletion_removes_only_owned_jobs(journal_data):
@@ -97,6 +99,7 @@ async def test_disconnected_stream_finishes_and_records_job(journal_data):
     request = ChatRequest(
         model="openai/gpt-5.4-mini", chat_mode="conversar",
         assistant_message_id="phase1e-message", conversation_id="phase1e-chat",
+        generation_attempt_id="phase32-attempt",
         messages=[ChatMessage(role="user", content="Olá")],
         auto_memory=False, plugins={"memory": False, "web_search": False},
     )
@@ -119,5 +122,7 @@ async def test_disconnected_stream_finishes_and_records_job(journal_data):
         assert jobs[0]["status"] == "completed", jobs
         assert jobs[0]["message_id"] == "phase1e-message"
         assert jobs[0]["conversation_id"] == "phase1e-chat"
+        recovered = await jobs_route.attempt_detail("phase32-attempt", "phase1e-test")
+        assert recovered["result"]["content"] == "Parte 1 e fim"
         # Let the background persistence finalize before ending the event loop.
         await asyncio.sleep(2.2)

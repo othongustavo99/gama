@@ -362,6 +362,7 @@ class OllamaService {
     String? conversationId,
     String? assistantMessageId,
     String? generationAttemptId,
+    DateTime? assistantCreatedAt,
     String? imageAspectRatio,
     String? imageStyle,
     int? videoDuration,
@@ -425,6 +426,7 @@ class OllamaService {
           if (assistantMessageId != null && assistantMessageId.isNotEmpty)
             'assistant_message_id': assistantMessageId,
           'generation_attempt_id': ?generationAttemptId,
+          'assistant_created_at': ?assistantCreatedAt?.toUtc().toIso8601String(),
         },
         options: Options(
           responseType: ResponseType.stream,

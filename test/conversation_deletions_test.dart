@@ -78,6 +78,143 @@ void main() {
   });
 
   test(
+    'reabertura consulta a tentativa e recupera a resposta uma única vez',
+    () async {
+      await login('retomada');
+      await seed('conversa');
+      var calls = 0;
+      (int, Object) handle(RequestOptions req) {
+        expect(req.method, 'GET');
+        expect(req.path, '/jobs/attempts/tentativa');
+        calls++;
+        return (
+          200,
+          {
+            'job': {
+              'attempt_id': 'tentativa',
+              'message_id': 'resposta',
+              'conversation_id': 'conversa',
+              'status': 'completed',
+            },
+            'result': {
+              'generationAttemptId': 'tentativa',
+              'id': 'resposta',
+              'role': 'assistant',
+              'conversationId': 'conversa',
+              'content': 'Texto completo',
+              'isTruncated': true,
+              'sourcesJson': '[{"title":"Fonte"}]',
+              'variants': ['Versão anterior', 'Texto completo'],
+              'selectedVariantIndex': 1,
+            },
+          },
+        );
+      }
+
+      final first = server(handle);
+      await first.trackPendingGeneration(
+        conversationId: 'conversa',
+        assistantMessageId: 'resposta',
+        attemptId: 'tentativa',
+      );
+      await first.syncPendingGenerations();
+      expect(calls, 0);
+      final reopened = server(handle);
+      await reopened.syncPendingGenerations();
+      await reopened.syncPendingGenerations();
+      final message = local
+          .getMessages('conversa')
+          .singleWhere((m) => m.isAssistant);
+      expect(message.content, 'Texto completo');
+      expect(message.variants, ['Versão anterior', 'Texto completo']);
+      expect(message.sources.single['title'], 'Fonte');
+      expect(message.isTruncated, isTrue);
+      expect(reopened.generationNotices.value['resposta']?.status, 'completed');
+      expect(calls, 1);
+    },
+  );
+
+  test(
+    'reabertura reenvia a parada e aguarda o estado final do servidor',
+    () async {
+      await login('parada');
+      final first = server((_) => (503, {}));
+      await first.trackPendingGeneration(
+        conversationId: 'chat',
+        assistantMessageId: 'm',
+        attemptId: 'a',
+      );
+      await first.markCancellation('m', 'a');
+      var polls = 0;
+      var cancels = 0;
+      final reopened = server((req) {
+        if (req.method == 'POST') {
+          expect(req.path, '/chat/cancel/m');
+          expect(req.queryParameters['generation_attempt_id'], 'a');
+          cancels++;
+          return (200, {'ok': true});
+        }
+        polls++;
+        if (polls == 1) return (503, {});
+        return (
+          200,
+          {
+            'job': {
+              'attempt_id': 'a',
+              'message_id': 'm',
+              'conversation_id': 'chat',
+              'status': polls == 2 ? 'running' : 'cancelled',
+            },
+          },
+        );
+      });
+      await reopened.syncPendingGenerations();
+      expect(reopened.generationNotices.value['m']?.status, 'offline');
+      await reopened.syncPendingGenerations();
+      expect(reopened.generationNotices.value['m']?.status, 'running');
+      expect(reopened.generationNotices.value['m']?.cancel, isTrue);
+      await reopened.syncPendingGenerations();
+      expect(reopened.generationNotices.value['m']?.status, 'cancelled');
+      await reopened.syncPendingGenerations();
+      expect((polls, cancels), (3, 1));
+    },
+  );
+
+  test('resultado de outra variante nunca substitui o texto local', () async {
+    await login('variantes');
+    await seed('conversa');
+    final sync = server(
+      (_) => (
+        200,
+        {
+          'job': {
+            'attempt_id': 'nova',
+            'message_id': 'm',
+            'conversation_id': 'conversa',
+            'status': 'completed',
+          },
+          'result': {
+            'id': 'm',
+            'role': 'assistant',
+            'content': 'Texto antigo',
+            'generationAttemptId': 'antiga',
+            'conversationId': 'conversa',
+          },
+        },
+      ),
+    );
+    await sync.trackPendingGeneration(
+      conversationId: 'conversa',
+      assistantMessageId: 'm',
+      attemptId: 'nova',
+    );
+    sync.releaseGeneration('nova');
+    await sync.syncPendingGenerations();
+    expect(local.getMessages('conversa').where((m) => m.isAssistant), isEmpty);
+    expect(sync.generationNotices.value['m']?.status, 'unavailable');
+  });
+
+  test(
     'exclusão offline sobrevive à reabertura e exige confirmação do ID',
     () async {
       await login('origem');
@@ -126,6 +263,80 @@ void main() {
       await sync.syncAll(force: true);
       expect(local.conversationById('offline'), isNull);
       expect(local.getMessages('vizinha'), hasLength(1));
+    },
+  );
+
+  test('consulta atrasada não encerra uma tentativa mais recente', () async {
+    await login('atrasada');
+    final started = Completer<void>();
+    final release = Completer<void>();
+    final sync = server((_) async {
+      started.complete();
+      await release.future;
+      return (
+        200,
+        {
+          'job': {
+            'attempt_id': 'antiga',
+            'message_id': 'm',
+            'conversation_id': 'chat',
+            'status': 'failed',
+          },
+        },
+      );
+    });
+    await sync.trackPendingGeneration(
+      conversationId: 'chat',
+      assistantMessageId: 'm',
+      attemptId: 'antiga',
+    );
+    sync.releaseGeneration('antiga');
+    final polling = sync.syncPendingGenerations();
+    await started.future;
+    await sync.trackPendingGeneration(
+      conversationId: 'chat',
+      assistantMessageId: 'm',
+      attemptId: 'nova',
+    );
+    release.complete();
+    await polling;
+    final pending = sync.generationNotices.value['m'];
+    expect(pending?.attempt, 'nova');
+    expect(pending?.status, 'checking');
+  });
+
+  test(
+    'falta de atualização no servidor permite consultar a tentativa outra vez',
+    () async {
+      await login('incerta');
+      var calls = 0;
+      final sync = server((_) {
+        calls++;
+        return (
+          200,
+          {
+            'job': {
+              'attempt_id': 'a',
+              'message_id': 'm',
+              'conversation_id': 'chat',
+              'status': 'interrupted',
+              'status_is_estimate': calls == 1,
+            },
+          },
+        );
+      });
+      await sync.trackPendingGeneration(
+        conversationId: 'chat',
+        assistantMessageId: 'm',
+        attemptId: 'a',
+      );
+      sync.releaseGeneration('a');
+      await sync.syncPendingGenerations();
+      expect(sync.generationNotices.value['m']?.status, 'unconfirmed');
+      await sync.syncPendingGenerations();
+      expect(sync.generationNotices.value['m']?.status, 'interrupted');
+      await sync.syncPendingGenerations();
+      expect(calls, 2);
     },
   );
 

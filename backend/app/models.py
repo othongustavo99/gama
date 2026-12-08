@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Union
 
 from pydantic import BaseModel, Field
@@ -25,6 +26,7 @@ class ChatRequest(BaseModel):
     # ID da conversa no app — mantém projeto/arquivos/ações entre mensagens
     conversation_id: Optional[str] = Field(default=None)
     assistant_message_id: Optional[str] = Field(default=None, max_length=128)
+    assistant_created_at: Optional[datetime] = None
     generation_attempt_id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
     auto_memory: bool = True
     # True quando o app pede resposta para ser falada (TTS)

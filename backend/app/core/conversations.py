@@ -38,6 +38,23 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _keep_generation_id(previous: dict, incoming: dict) -> None:
+    attempt = previous.get("generationAttemptId")
+    if not attempt or any(previous.get(key) != incoming.get(key) for key in ("role", "content")):
+        return
+    if bool(previous.get("isTruncated")) != bool(incoming.get("isTruncated")):
+        return
+    for key in ("sourcesJson", "artifactsJson"):
+        old, new = previous.get(key) or "[]", incoming.get(key) or "[]"
+        if old != new:
+            try:
+                if json.loads(old) != json.loads(new):
+                    return
+            except (TypeError, ValueError):
+                return
+    incoming["generationAttemptId"] = attempt
+
+
 def _safe_user_id(user_id: Optional[str]) -> str:
     uid = (user_id or "default").strip() or "default"
     uid = re.sub(r"[^\w\-\.@]+", "_", uid)[:120]
@@ -334,6 +351,8 @@ class ConversationStore:
                         continue
                     previous = merged.get(mid)
                     if previous is None or _parse_ts(previous.get("timestamp")) <= _parse_ts(message.get("timestamp")):
+                        if previous:
+                            _keep_generation_id(previous, message)
                         merged[mid] = message
                 item["messages"] = sorted(
                     merged.values(), key=lambda message: (_parse_ts(message.get("timestamp")), str(message.get("id")))
@@ -379,7 +398,8 @@ class ConversationStore:
             self._write_conversation(item)
             return True
 
-    def upsert_message(self, conversation_id: str, payload: dict, message: dict) -> dict:
+    def upsert_message(self, conversation_id: str, payload: dict, message: dict,
+                       *, generation_attempt_id: str | None = None) -> dict:
         """Mescla uma mensagem por ID e grava só o arquivo desta conversa."""
         with _lock:
             existing = self._read_conversation(conversation_id) or {
@@ -392,6 +412,8 @@ class ConversationStore:
                 "deletedMessageIds": [],
             }
             normalized = self._normalize_message(conversation_id, message)
+            if generation_attempt_id:
+                normalized["generationAttemptId"] = generation_attempt_id
             deleted = set(existing.get("deletedMessageIds") or [])
             if normalized["id"] not in deleted:
                 messages = list(existing.get("messages") or [])
@@ -399,7 +421,19 @@ class ConversationStore:
                 old_index = by_id.get(normalized["id"])
                 if old_index is None:
                     messages.append(normalized)
+                elif generation_attempt_id:
+                    previous = messages[old_index]
+                    variants = list(previous.get("variants") or [previous["content"]])
+                    if previous["content"] != normalized["content"]:
+                        variants.append(normalized["content"])
+                        selected = len(variants) - 1
+                    else:
+                        selected = previous.get("selectedVariantIndex", 0)
+                    normalized.update(timestamp=previous["timestamp"], variants=variants[-12:],
+                                      selectedVariantIndex=max(0, selected - max(0, len(variants) - 12)))
+                    messages[old_index] = normalized
                 elif _parse_ts(messages[old_index].get("timestamp")) <= _parse_ts(normalized.get("timestamp")):
+                    _keep_generation_id(messages[old_index], normalized)
                     messages[old_index] = normalized
                 existing["messages"] = messages
             for key in ("title", "isPinned", "createdAt", "updatedAt"):

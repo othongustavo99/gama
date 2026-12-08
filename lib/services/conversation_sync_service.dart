@@ -8,6 +8,7 @@ import '../core/constants.dart';
 import 'auth_interceptor.dart';
 import 'auth_service.dart';
 import '../models/message.dart';
+import '../models/pending_generation.dart';
 import 'conversation_service.dart';
 import 'identity_service.dart';
 import 'settings_service.dart';
@@ -53,6 +54,8 @@ class ConversationSyncService {
   /// As checkpoints/timers lógicos não podem ser reutilizados após troca de conta.
   void resetAfterIdentityChange() {
     _lastFullSync = null;
+    _liveAttempts.clear();
+    generationNotices.value = {};
   }
 
   Future<bool> _hasGoogleSession() async {
@@ -170,126 +173,324 @@ class ConversationSyncService {
     }
   }
 
-  Future<Map<String, String>> _readPendingGenerations(LocalAccountScope scope) async {
-    final prefs = await SharedPreferences.getInstance();
+  final generationNotices = ValueNotifier<Map<String, PendingGeneration>>({});
+  final recoveredMessage =
+      ValueNotifier<({String conversation, String message, int revision})>((
+        conversation: '',
+        message: '',
+        revision: 0,
+      ));
+  final _liveAttempts = <String>{};
+  Future<void> _generationWrites = Future.value();
+
+  void releaseGeneration(String? attemptId) => _liveAttempts.remove(attemptId);
+
+  Map<String, PendingGeneration> _readGenerations(
+    SharedPreferences prefs,
+    LocalAccountScope scope,
+  ) {
     final raw = prefs.getString(scope.pendingGenerationsPrefsKey);
-    if (raw == null || raw.isEmpty) return <String, String>{};
+    if (raw == null) return {};
+    dynamic data;
     try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return <String, String>{};
-      return decoded.map(
-        (key, value) => MapEntry(key.toString(), value.toString()),
-      );
-    } catch (error, stack) {
-      logSwallowed(error, stack);
-      return <String, String>{};
+      data = jsonDecode(raw);
+    } on FormatException {
+      return {};
     }
+    if (data is! Map) return {};
+    final result = <String, PendingGeneration>{};
+    for (final item in data.entries) {
+      final value = item.value;
+      // Até a etapa 3.1 a pendência continha somente o ID da conversa.
+      final cid = value is String
+          ? value
+          : value is Map
+          ? value['conversation']
+          : null;
+      if (cid is! String || cid.isEmpty) {
+        continue;
+      }
+      if (value is Map &&
+          (value['attempt'] != null && value['attempt'] is! String ||
+              value['status'] != null && value['status'] is! String)) {
+        continue;
+      }
+      result[item.key.toString()] = (
+        conversation: cid,
+        attempt: value is Map ? value['attempt'] as String? : null,
+        cancel: value is Map && value['cancel'] == true,
+        status: value is Map
+            ? value['status'] as String? ?? 'checking'
+            : 'checking',
+      );
+    }
+    return result;
   }
 
-  Future<void> _writePendingGenerations(LocalAccountScope scope, Map<String, String> pending) async {
-    final prefs = await SharedPreferences.getInstance();
-    if (!_local.ownsScope(scope)) return;
-    if (pending.isEmpty) {
-      await prefs.remove(scope.pendingGenerationsPrefsKey);
-    } else {
-      await prefs.setString(scope.pendingGenerationsPrefsKey, jsonEncode(pending));
-    }
+  Future<void> _editGenerations(
+    LocalAccountScope scope,
+    Future<void> Function(Map<String, PendingGeneration>) edit,
+  ) {
+    final task = _generationWrites.then((_) async {
+      final prefs = await SharedPreferences.getInstance();
+      if (!_local.ownsScope(scope)) {
+        return;
+      }
+      final entries = _readGenerations(prefs, scope);
+      final before = Map.of(entries);
+      await edit(entries);
+      if (!_local.ownsScope(scope)) {
+        return;
+      }
+      if (!mapEquals(before, entries)) {
+        if (entries.isEmpty) {
+          await prefs.remove(scope.pendingGenerationsPrefsKey);
+        } else {
+          await prefs.setString(
+            scope.pendingGenerationsPrefsKey,
+            jsonEncode(
+              entries.map(
+                (key, e) => MapEntry(key, {
+                  'conversation': e.conversation,
+                  'attempt': e.attempt,
+                  'cancel': e.cancel,
+                  'status': e.status,
+                }),
+              ),
+            ),
+          );
+        }
+      }
+      if (_local.ownsScope(scope) &&
+          !mapEquals(generationNotices.value, entries)) {
+        generationNotices.value = Map.unmodifiable(entries);
+      }
+    });
+    _generationWrites = task.catchError(
+      (Object error, StackTrace stack) => logSwallowed(error, stack),
+    );
+    return task;
   }
 
   Future<void> trackPendingGeneration({
     required String conversationId,
     required String assistantMessageId,
+    String? attemptId,
   }) async {
     final scope = _local.activeScope;
-    if (!_local.ownsScope(scope) || IdentityService.instance.provider != 'google' ||
+    if (!_local.ownsScope(scope) ||
+        IdentityService.instance.provider != 'google' ||
         conversationId.isEmpty ||
         assistantMessageId.isEmpty) {
       return;
     }
-    final pending = await _readPendingGenerations(scope);
-    pending[assistantMessageId] = conversationId;
-    await _writePendingGenerations(scope, pending);
+    if (attemptId != null) {
+      _liveAttempts.add(attemptId);
+    }
+    await _editGenerations(scope, (entries) async {
+      entries[assistantMessageId] = (
+        conversation: conversationId,
+        attempt: attemptId,
+        cancel: false,
+        status: 'checking',
+      );
+    });
   }
 
-  Future<void> clearPendingGeneration(String assistantMessageId) async {
+  Future<void> clearPendingGeneration(String id, {required String? attemptId}) {
+    releaseGeneration(attemptId);
+    return _editGenerations(_local.activeScope, (entries) async {
+      if (entries[id]?.attempt == attemptId) {
+        entries.remove(id);
+      }
+    });
+  }
+
+  Future<void> markCancellation(String id, String attemptId) {
+    return _editGenerations(_local.activeScope, (entries) async {
+      final entry = entries[id];
+      if (entry != null && entry.attempt == attemptId && !entry.terminal) {
+        entries[id] = entry.withStatus('checking', cancelRequested: true);
+      }
+    });
+  }
+
+  /// A rede fica fora da fila de gravação. Uma resposta tardia só pode alterar
+  /// a mesma tentativa da mesma conta que originou a consulta.
+  Future<void> syncPendingGenerations() async {
     final scope = _local.activeScope;
-    if (!_local.ownsScope(scope) || assistantMessageId.isEmpty) return;
-    final pending = await _readPendingGenerations(scope);
-    if (pending.remove(assistantMessageId) != null) {
-      await _writePendingGenerations(scope, pending);
+    if (_syncingPendingGenerations == scope || !_local.ownsScope(scope)) {
+      return;
+    }
+    _syncingPendingGenerations = scope;
+    try {
+      var pending = <String, PendingGeneration>{};
+      await _editGenerations(scope, (entries) async {
+        pending = Map.of(entries);
+      });
+      if (!_local.ownsScope(scope) ||
+          pending.isEmpty ||
+          !await _hasGoogleSession()) {
+        return;
+      }
+      for (final item in pending.entries) {
+        _checkScope(scope);
+        final entry = item.value;
+        if (_local.isDeleted(entry.conversation)) {
+          if (!_local.canUndoDeletion(entry.conversation)) {
+            await _editGenerations(scope, (entries) async {
+              if (entries[item.key] == entry) {
+                entries.remove(item.key);
+              }
+            });
+          }
+          continue;
+        }
+        if (entry.terminal || _liveAttempts.contains(entry.attempt)) {
+          continue;
+        }
+        String status = 'offline';
+        Map? result;
+        try {
+          final attempt = entry.attempt;
+          if (attempt == null) {
+            final response = await _client(
+              scope,
+            ).get('/conversations/${Uri.encodeComponent(entry.conversation)}');
+            final data = response.data;
+            if (response.statusCode == 200 &&
+                data is Map &&
+                data['messages'] is List) {
+              result = (data['messages'] as List)
+                  .whereType<Map>()
+                  .where((m) => m['id'] == item.key && m['role'] == 'assistant')
+                  .firstOrNull;
+              status = result == null ? 'unknown' : 'completed';
+            }
+          } else {
+            final response = await _client(scope)
+                .get('/jobs/attempts/${Uri.encodeComponent(attempt)}');
+            final data = response.data;
+            final job = data is Map ? data['job'] : null;
+            if (response.statusCode == 404) {
+              status = 'unknown';
+            }
+            if (response.statusCode == 200 &&
+                job is Map &&
+                job['attempt_id'] == attempt &&
+                job['message_id'] == item.key &&
+                job['conversation_id'] == entry.conversation) {
+              status = job['status'].toString();
+              if (status == 'interrupted' && job['status_is_estimate'] == true) {
+                status = 'unconfirmed';
+              } else if (status == 'completed') {
+                final message = data['result'];
+                if (message is Map &&
+                    message['id'] == item.key &&
+                    message['role'] == 'assistant' &&
+                    message['conversationId'] == entry.conversation &&
+                    message['generationAttemptId'] == attempt) {
+                  result = message;
+                } else {
+                  status = 'unavailable';
+                }
+              } else if (status == 'running' && entry.cancel) {
+                await _client(scope).post(
+                  '/chat/cancel/${Uri.encodeComponent(item.key)}',
+                  queryParameters: {'generation_attempt_id': attempt},
+                );
+              }
+            }
+          }
+        } catch (error, stack) {
+          logSwallowed(error, stack, context: 'consultar tentativa de chat');
+        }
+        await _editGenerations(scope, (entries) async {
+          if (entries[item.key] != entry ||
+              _local.isDeleted(entry.conversation) ||
+              _liveAttempts.contains(entry.attempt)) {
+            return;
+          }
+          final deleted = await _readPendingMessageDeletes(scope);
+          if (!_local.ownsScope(scope) ||
+              _local.isDeleted(entry.conversation)) {
+            return;
+          }
+          if (deleted[entry.conversation]?.contains(item.key) == true) {
+            entries.remove(item.key);
+            return;
+          }
+          final message = result;
+          if (status == 'completed' && message != null) {
+            if ((message['content'] as String? ?? '').trim().isEmpty) {
+              status = 'unavailable';
+            } else {
+              await _recoverMessage(item.key, entry.conversation, message);
+              if (!_local.ownsScope(scope)) {
+                return;
+              }
+              recoveredMessage.value = (
+                conversation: entry.conversation,
+                message: item.key,
+                revision: recoveredMessage.value.revision + 1,
+              );
+            }
+          }
+          entries[item.key] = entry.withStatus(status);
+        });
+      }
+    } catch (error, stack) {
+      logSwallowed(error, stack, context: 'recuperar geração');
+    } finally {
+      if (_syncingPendingGenerations == scope) {
+        _syncingPendingGenerations = null;
+      }
     }
   }
 
-  /// Recolhe respostas que o servidor terminou após o app perder a conexão.
-  Future<void> syncPendingGenerations() async {
-    final scope = _local.activeScope;
-    if (_syncingPendingGenerations == scope || !_local.ownsScope(scope)) return;
-    _syncingPendingGenerations = scope;
-    try {
-      final pending = await _readPendingGenerations(scope);
-      if (pending.isEmpty || !await _hasGoogleSession()) return;
-      for (final entry in Map<String, String>.from(pending).entries) {
-        try {
-          _checkScope(scope);
-          if (_local.isDeleted(entry.value)) {
-            if (!_local.canUndoDeletion(entry.value)) pending.remove(entry.key);
-            continue;
-          }
-          final response = await _client(scope).get('/conversations/${entry.value}');
-          _checkScope(scope);
-          if (_local.isDeleted(entry.value)) continue;
-          if ((response.statusCode ?? 0) >= 400 || response.data is! Map) {
-            continue;
-          }
-          final conversation = Map<String, dynamic>.from(response.data as Map);
-          final rawMessages = conversation['messages'];
-          if (rawMessages is! List) continue;
-          Map<String, dynamic>? completed;
-          for (final raw in rawMessages) {
-            if (raw is Map && (raw['id'] ?? '').toString() == entry.key) {
-              completed = Map<String, dynamic>.from(raw);
-              break;
-            }
-          }
-          final content = completed?['content']?.toString() ?? '';
-          if (completed == null || content.trim().isEmpty) continue;
-
-          final local = ConversationService.instance;
-          final matchingMessages = local
-              .getMessages(entry.value)
-              .where((item) => item.id == entry.key)
-              .toList();
-          final message = matchingMessages.isEmpty
-              ? null
-              : matchingMessages.first;
-          if (message != null) {
-            message.sourcesJson = (completed['sourcesJson'] ?? '').toString();
-            message.artifactsJson = (completed['artifactsJson'] ?? '').toString();
-            message.isTruncated = completed['isTruncated'] == true;
-            await local.updateMessageContent(message, content, sync: false);
-          } else {
-            await local.addMessage(
-              Message(
-                id: entry.key,
-                role: 'assistant',
-                content: content,
-                conversationId: entry.value,
-                timestamp: _parseDate(completed['timestamp']),
-                sourcesJson: (completed['sourcesJson'] ?? '').toString(),
-                artifactsJson: (completed['artifactsJson'] ?? '').toString(),
-                isTruncated: completed['isTruncated'] == true,
-              ),
-              sync: false,
-            );
-          }
-          pending.remove(entry.key);
-        } catch (e) {
-          debugPrint('pending generation sync ${entry.key}: $e');
-        }
+  Future<void> _recoverMessage(String id, String conversation, Map raw) async {
+    final text = raw['content'] as String;
+    final existing = _local
+        .getMessages(conversation)
+        .where((m) => m.id == id)
+        .firstOrNull;
+    final m =
+        existing ??
+        Message(
+          id: id,
+          role: 'assistant',
+          content: text,
+          conversationId: conversation,
+          timestamp: _parseDate(raw['timestamp']),
+        );
+    final variants = raw['variants'];
+    if (variants is List && variants.isNotEmpty) {
+      final previous = List.of(m.variants);
+      final remote = variants.whereType<String>().toList();
+      final index = raw['selectedVariantIndex'];
+      if (index is int &&
+          index >= 0 &&
+          index < remote.length &&
+          remote[index] == text) {
+        final extra = previous
+            .where((v) => v.isNotEmpty && !remote.contains(v))
+            .toList();
+        m.variants = [...extra, ...remote];
+        m.selectedVariantIndex = extra.length + index;
       }
-      await _writePendingGenerations(scope, pending);
-    } finally {
-      if (_syncingPendingGenerations == scope) _syncingPendingGenerations = null;
+    } else if (existing != null &&
+        m.content.isNotEmpty &&
+        m.content != text &&
+        !text.startsWith(m.content)) {
+      m.beginNewVariant();
+    }
+    m.sourcesJson = raw['sourcesJson']?.toString() ?? '';
+    m.artifactsJson = raw['artifactsJson']?.toString() ?? '';
+    m.isTruncated = raw['isTruncated'] == true;
+    if (existing == null) {
+      await _local.addMessage(m, sync: false);
+    } else {
+      await _local.updateMessageContent(m, text, sync: false);
     }
   }
 
@@ -311,8 +512,10 @@ class ConversationSyncService {
     final conv = local.conversationById(id);
     if (conv == null) return null;
 
-    final messages = local.getMessages(id);
     try {
+      final prefs = await SharedPreferences.getInstance();
+      _checkScope(scope);
+      final pending = _readGenerations(prefs, scope);
       final res = await _client(scope).put(
         '/conversations/$id',
         data: {
@@ -323,20 +526,8 @@ class ConversationSyncService {
           'createdAt': conv.createdAt.toUtc().toIso8601String(),
           'updatedAt': conv.updatedAt.toUtc().toIso8601String(),
           'messages': [
-            for (final m in messages)
-              {
-                'id': m.id,
-                'role': m.role,
-                'content': m.content,
-                'conversationId': m.conversationId,
-                'timestamp': m.timestamp.toUtc().toIso8601String(),
-                'attachmentMetadataJson': m.attachmentMetadataJson,
-                'variants': m.variants,
-                'selectedVariantIndex': m.selectedVariantIndex,
-                'isTruncated': m.isTruncated,
-                'sourcesJson': m.sourcesJson,
-                'artifactsJson': m.artifactsJson,
-              },
+            for (final m in local.getMessages(id))
+              if (pending[m.id]?.terminal != false) _messagePayload(m),
           ],
         },
       );
@@ -414,6 +605,9 @@ class ConversationSyncService {
     final scope = _local.activeScope;
     if (!_local.ownsScope(scope) || conversationId.isEmpty || ids.isEmpty) return;
     if (IdentityService.instance.provider != 'google') return;
+    await _editGenerations(scope, (entries) async {
+      entries.removeWhere((id, e) => e.conversation == conversationId && ids.contains(id));
+    });
     await _withDeleteQueue(() async {
       final pending = await _readPendingMessageDeletes(scope);
       pending.putIfAbsent(conversationId, () => <String>{}).addAll(ids);
@@ -661,6 +855,7 @@ class ConversationSyncService {
   Future<void> _mergeRemoteIntoLocal(LocalAccountScope scope, List<Map<String, dynamic>> remote) async {
     final local = ConversationService.instance;
     final pendingDeletes = await _readPendingMessageDeletes(scope);
+    final prefs = await SharedPreferences.getInstance();
     for (final r in remote) {
       final id = (r['id'] ?? '').toString();
       _checkScope(scope);
@@ -694,6 +889,7 @@ class ConversationSyncService {
       final messagesRaw = r['messages'] as List<dynamic>? ?? [];
 
       _checkScope(scope);
+      final pending = _readGenerations(prefs, scope);
       await local.applyRemoteConversation(
         id: id,
         title: title,
@@ -705,6 +901,7 @@ class ConversationSyncService {
         messages: [
           for (final raw in messagesRaw)
             if (raw is Map &&
+                pending[raw['id']]?.terminal != false &&
                 !deletedIds.contains((raw['id'] ?? '').toString()))
               Message(
                 id: (raw['id'] ?? '').toString(),
@@ -740,10 +937,13 @@ class ConversationSyncService {
     final local = ConversationService.instance;
     _checkScope(scope);
     final all = [...local.pinnedConversations, ...local.recentConversations];
+    final prefs = await SharedPreferences.getInstance();
     final uploaded = <String, String>{};
     for (final conv in all) {
       _checkScope(scope);
-      final messages = local.getMessages(conv.id);
+      // Um snapshot com texto parcial pode chegar depois de o servidor salvar a resposta.
+      final pending = _readGenerations(prefs, scope);
+      final messages = local.getMessages(conv.id).where((m) => pending[m.id]?.terminal != false);
       if (messages.isEmpty) continue;
       final digest = ConversationSyncPlanner.snapshotHash(
         id: conv.id,

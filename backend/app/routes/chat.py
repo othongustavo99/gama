@@ -2272,7 +2272,8 @@ async def chat(
         stream_closed = asyncio.Event()
         conversation_id = getattr(request, "conversation_id", None)
         try:
-            journal = long_jobs.start(user_id, conversation_id=conversation_id or "", message_id=assistant_id)
+            journal = long_jobs.start(user_id, conversation_id=conversation_id or "", message_id=assistant_id,
+                                      attempt_id=request.generation_attempt_id)
             journal_id = journal["id"]
         except (OSError, ValueError, PermissionError, sqlite3.Error) as exc:
             logger.warning("Generation journal unavailable: %s", type(exc).__name__)
@@ -2294,6 +2295,7 @@ async def chat(
             sources: list = []
             artifacts: list[dict] = []
             saw_done = False
+            truncated = False
             had_error = False
             cancelled = False
             heartbeat = asyncio.create_task(keep_job_alive())
@@ -2321,6 +2323,7 @@ async def chat(
                         if not isinstance(meta, dict):
                             meta = {}
                         new_phase = meta.get("phase")
+                        truncated |= meta.get("finish_reason") == "length"
                         if isinstance(new_phase, str) and new_phase != phase_state[0]:
                             phase_state[0] = new_phase
                             journal_update(phase=phase_state[0])
@@ -2352,8 +2355,8 @@ async def chat(
                 heartbeat.cancel()
                 _background_generation_tasks.pop(task_key, None)
                 final_status = ("cancelled" if user_cancelled.is_set()
-                                else "interrupted" if cancelled or not saw_done
-                                else "failed" if had_error else "completed")
+                                else "failed" if had_error
+                                else "interrupted" if cancelled or not saw_done else "completed")
                 if not client_disconnected.is_set():
                     await queue.put(None)
                 current_task = asyncio.current_task()
@@ -2363,10 +2366,10 @@ async def chat(
                 ):
                     await stream_closed.wait()
                 if (
-                    client_disconnected.is_set()
-                    and not user_cancelled.is_set()
+                    (client_disconnected.is_set() or (request.generation_attempt_id and request.assistant_created_at and not image_blocks))
+                    and (final_status == "completed" or (not request.generation_attempt_id and not user_cancelled.is_set()))
                     and conversation_id
-                    and response_parts
+                    and (response_parts or image_blocks)
                 ):
                     response_text = "".join(response_parts)
                     response_text = re.sub(
@@ -2387,13 +2390,15 @@ async def chat(
                                     "role": "assistant",
                                     "content": response_text,
                                     "conversationId": conversation_id,
-                                    "timestamp": timestamp,
+                                    "timestamp": request.assistant_created_at.isoformat() if request.assistant_created_at else timestamp,
+                                    "isTruncated": truncated,
                                     "sourcesJson": json.dumps(sources, ensure_ascii=False) if sources else "",
                                     "artifactsJson": _safe_artifacts_json(artifacts),
                                 },
+                                generation_attempt_id=request.generation_attempt_id,
                             )
                         except Exception:
-                            logger.exception("could not persist response after client disconnect")
+                            logger.exception("could not persist generated response")
                             final_status = "interrupted"
                 try:
                     # Operação iniciada pode ter sido cobrada mesmo se o provedor falhou.
