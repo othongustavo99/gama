@@ -18,6 +18,7 @@ void main() {
   late String conversationId;
   late String datedConversationId;
   late String codeConversationId;
+  late String variantConversationId;
   late DateTime lastTimestamp;
 
   setUpAll(() async {
@@ -77,6 +78,23 @@ void main() {
       );
     }
     final code = await service.createDetachedConversation();
+    final variants = await service.createDetachedConversation();
+    variantConversationId = variants.id;
+    final reply = Message(
+      id: 'versioned',
+      role: 'assistant',
+      content: 'Versão com fontes',
+      conversationId: variants.id,
+      isTruncated: true,
+    );
+    reply.sources = [
+      {'title': 'Fonte original', 'url': 'https://example.test'},
+    ];
+    reply.artifacts = [
+      {'artifact_id': 'arquivo', 'filename': 'primeira.pdf', 'kind': 'pdf'},
+    ];
+    reply.beginNewVariant(initialContent: 'Versão curta');
+    await service.addMessage(reply, sync: false);
     codeConversationId = code.id;
     final pair = [
       (
@@ -101,6 +119,46 @@ void main() {
   tearDownAll(() async {
     await Hive.close();
     await fixtureDirectory.delete(recursive: true);
+  });
+
+  testWidgets('setas de versão atualizam fontes, arquivo e ação de continuar', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ChatScreen(
+            conversationId: variantConversationId,
+            persistentSidebar: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final activity = find.byKey(const ValueKey('activity-versioned'));
+    final previous = find.byTooltip('Versão anterior');
+    final next = find.byTooltip('Próxima versão');
+    Future<void> select(Finder arrow) async {
+      await tester.ensureVisible(arrow);
+      await tester.runAsync(() async {
+        await tester.tap(arrow);
+        final reply = ConversationService.instance
+            .getMessages(variantConversationId)
+            .single;
+        await Hive.box<Message>(reply.box!.name).flush();
+      });
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.text('Continuar'), findsNothing);
+    await select(previous);
+    expect(activity, findsOneWidget);
+    expect(find.text('Continuar'), findsOneWidget);
+    expect(find.text('primeira.pdf'), findsOneWidget);
+    await select(next);
+    expect(activity, findsNothing);
+    expect(find.text('Continuar'), findsNothing);
+    expect(find.text('primeira.pdf'), findsNothing);
   });
 
   testWidgets(
@@ -152,21 +210,28 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-  testWidgets('cabeçalho acompanha título da conversa sem redesenhar a tela',
-      (tester) async {
-    final conversation = ConversationService.instance.conversationById(conversationId)!;
+  testWidgets('cabeçalho acompanha título da conversa sem redesenhar a tela', (
+    tester,
+  ) async {
+    final conversation = ConversationService.instance.conversationById(
+      conversationId,
+    )!;
     final previousTitle = conversation.title;
     addTearDown(() {
       conversation.title = previousTitle;
       ConversationService.instance.notifyListeners();
     });
     conversation.title = 'Análise do projeto Flutter';
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: ChatScreen(
-        conversationId: conversationId,
-        persistentSidebar: true,
-      )),
-    ));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ChatScreen(
+            conversationId: conversationId,
+            persistentSidebar: true,
+          ),
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(find.text('Análise do projeto Flutter'), findsOneWidget);
     conversation.title = 'Atualização da interface';

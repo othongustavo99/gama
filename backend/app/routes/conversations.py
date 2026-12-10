@@ -23,6 +23,12 @@ class ConversationTitleRequest(BaseModel):
     assistant_message: str = Field(default="", max_length=8000)
 
 
+class VariantMetadataIn(BaseModel):
+    sourcesJson: Optional[str] = Field(default=None, max_length=100_000)
+    artifactsJson: Optional[str] = Field(default=None, max_length=100_000)
+    isTruncated: bool = False
+
+
 class MessageIn(BaseModel):
     id: str
     role: str
@@ -32,6 +38,7 @@ class MessageIn(BaseModel):
     attachmentMetadataJson: Optional[str] = None
     variants: Optional[List[str]] = None
     selectedVariantIndex: Optional[int] = None
+    variantMetadata: Optional[List[VariantMetadataIn]] = None
     isTruncated: bool = False
     sourcesJson: Optional[str] = Field(default=None, max_length=100_000)
     artifactsJson: Optional[str] = Field(default=None, max_length=100_000)

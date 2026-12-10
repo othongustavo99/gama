@@ -38,21 +38,81 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _keep_generation_id(previous: dict, incoming: dict) -> None:
-    attempt = previous.get("generationAttemptId")
-    if not attempt or any(previous.get(key) != incoming.get(key) for key in ("role", "content")):
-        return
+def _metadata(message: dict) -> dict:
+    result = {key: value for key in ("sourcesJson", "artifactsJson")
+              if isinstance(value := message.get(key), str) and 0 < len(value) <= 100_000}
+    if message.get("isTruncated") is True:
+        result["isTruncated"] = True
+    return result
+
+
+def _saved_variants(message: dict) -> tuple[list, list]:
+    texts = list(message.get("variants") or [message["content"]])
+    metadata = list(message.get("variantMetadata") or [{} for _ in texts])
+    selected = message.get("selectedVariantIndex", 0)
+    if 0 <= selected < len(metadata):
+        metadata[selected] = _metadata(message)
+    return texts, metadata
+
+
+def _merge_legacy_variants(previous: dict, incoming: dict) -> None:
+    old, saved = _saved_variants(previous)
+    old_selection = previous.get("selectedVariantIndex", 0)
+    texts = incoming.get("variants")
+    if not texts:
+        text = incoming["content"]
+        if text == previous["content"]:
+            texts, selected = old, old_selection
+        elif old.count(text) == 1:
+            texts, selected = old, old.index(text)
+        else:
+            texts = [*old[-11:], text]
+            selected = len(texts) - 1
+        incoming.update(variants=texts, selectedVariantIndex=selected)
+    selected = incoming["selectedVariantIndex"]
+    same_order = old == texts
+    metadata = []
+    for i, text in enumerate(texts):
+        if same_order:
+            slot = i
+        elif old.count(text) == texts.count(text) == 1:
+            slot = old.index(text)
+        else:
+            slot = None
+        value = saved[slot] if slot is not None else {}
+        if i == selected:
+            if slot is not None and slot != old_selection:
+                incoming.update(sourcesJson=value.get("sourcesJson", ""), artifactsJson=value.get("artifactsJson", ""),
+                                isTruncated=value.get("isTruncated", False))
+            else:
+                value = _metadata(incoming)
+        metadata.append(value)
+    incoming["variantMetadata"] = metadata
+
+
+def _same_delivery(previous: dict, incoming: dict) -> bool:
+    if any(previous.get(key) != incoming.get(key) for key in ("role", "content")):
+        return False
     if bool(previous.get("isTruncated")) != bool(incoming.get("isTruncated")):
-        return
+        return False
     for key in ("sourcesJson", "artifactsJson"):
         old, new = previous.get(key) or "[]", incoming.get(key) or "[]"
         if old != new:
             try:
                 if json.loads(old) != json.loads(new):
-                    return
+                    return False
             except (TypeError, ValueError):
-                return
-    incoming["generationAttemptId"] = attempt
+                return False
+    return True
+
+
+def _merge_client_message(previous: dict, incoming: dict) -> None:
+    if previous.get("variantMetadata") and "variantMetadata" not in incoming and incoming["role"] == "assistant":
+        _merge_legacy_variants(previous, incoming)
+    attempt = previous.get("generationAttemptId")
+    if (attempt and previous.get("selectedVariantIndex", 0) == incoming.get("selectedVariantIndex", 0)
+            and _same_delivery(previous, incoming)):
+        incoming["generationAttemptId"] = attempt
 
 
 def _safe_user_id(user_id: Optional[str]) -> str:
@@ -288,38 +348,7 @@ class ConversationStore:
                     continue
                 if not content.strip():
                     continue
-                normalized_message = {
-                    "id": mid,
-                    "role": role,
-                    "content": content,
-                    "conversationId": cid,
-                    "timestamp": m.get("timestamp")
-                    or m.get("createdAt")
-                    or _utc_now(),
-                }
-                metadata = m.get("attachmentMetadataJson")
-                if isinstance(metadata, str) and len(metadata) <= 100_000:
-                    normalized_message["attachmentMetadataJson"] = metadata
-                raw_variants = m.get("variants")
-                if isinstance(raw_variants, list):
-                    # Um teto reduz crescimento ilimitado do histórico sincronizado.
-                    normalized_variants = [str(v)[:250_000] for v in raw_variants[-12:]]
-                    normalized_message["variants"] = normalized_variants
-                    try:
-                        selected = int(m.get("selectedVariantIndex", 0))
-                    except (TypeError, ValueError):
-                        selected = 0
-                    normalized_message["selectedVariantIndex"] = max(
-                        0, min(selected, max(0, len(normalized_variants) - 1))
-                    )
-                normalized_message["isTruncated"] = bool(m.get("isTruncated", False))
-                sources_json = m.get("sourcesJson")
-                if isinstance(sources_json, str) and len(sources_json) <= 100_000:
-                    normalized_message["sourcesJson"] = sources_json
-                artifacts_json = m.get("artifactsJson")
-                if isinstance(artifacts_json, str) and len(artifacts_json) <= 100_000:
-                    normalized_message["artifactsJson"] = artifacts_json
-                messages.append(normalized_message)
+                messages.append(self._normalize_message(cid, m))
 
         item = {
             "id": cid,
@@ -352,7 +381,7 @@ class ConversationStore:
                     previous = merged.get(mid)
                     if previous is None or _parse_ts(previous.get("timestamp")) <= _parse_ts(message.get("timestamp")):
                         if previous:
-                            _keep_generation_id(previous, message)
+                            _merge_client_message(previous, message)
                         merged[mid] = message
                 item["messages"] = sorted(
                     merged.values(), key=lambda message: (_parse_ts(message.get("timestamp")), str(message.get("id")))
@@ -423,17 +452,21 @@ class ConversationStore:
                     messages.append(normalized)
                 elif generation_attempt_id:
                     previous = messages[old_index]
-                    variants = list(previous.get("variants") or [previous["content"]])
-                    if previous["content"] != normalized["content"]:
+                    variants, metadata = _saved_variants(previous)
+                    prior_attempt = previous.get("generationAttemptId")
+                    if not _same_delivery(previous, normalized) or (prior_attempt and prior_attempt != generation_attempt_id):
                         variants.append(normalized["content"])
+                        metadata.append(_metadata(normalized))
                         selected = len(variants) - 1
                     else:
                         selected = previous.get("selectedVariantIndex", 0)
+                        metadata[selected] = _metadata(normalized)
                     normalized.update(timestamp=previous["timestamp"], variants=variants[-12:],
+                                      variantMetadata=metadata[-12:],
                                       selectedVariantIndex=max(0, selected - max(0, len(variants) - 12)))
                     messages[old_index] = normalized
                 elif _parse_ts(messages[old_index].get("timestamp")) <= _parse_ts(normalized.get("timestamp")):
-                    _keep_generation_id(messages[old_index], normalized)
+                    _merge_client_message(messages[old_index], normalized)
                     messages[old_index] = normalized
                 existing["messages"] = messages
             for key in ("title", "isPinned", "createdAt", "updatedAt"):
@@ -479,13 +512,23 @@ class ConversationStore:
             normalized["attachmentMetadataJson"] = metadata
         raw_variants = m.get("variants")
         if isinstance(raw_variants, list):
-            variants = [str(v)[:250_000] for v in raw_variants[-12:]]
-            normalized["variants"] = variants
             try:
-                selected = int(m.get("selectedVariantIndex", 0))
+                selected = int(m.get("selectedVariantIndex") or 0)
             except (TypeError, ValueError):
                 selected = 0
-            normalized["selectedVariantIndex"] = max(0, min(selected, max(0, len(variants) - 1)))
+            selected = max(0, min(selected, len(raw_variants) - 1))
+            indices = list(range(max(0, len(raw_variants) - 12), len(raw_variants)))
+            if indices and selected < indices[0]:
+                indices[0] = selected
+            normalized["variants"] = [str(raw_variants[i])[:250_000] for i in indices]
+            normalized["selectedVariantIndex"] = indices.index(selected) if indices else 0
+            snapshots = m.get("variantMetadata")
+            if role == "assistant" and isinstance(snapshots, list) and indices:
+                normalized["variantMetadata"] = [
+                    _metadata(m) if i == selected else
+                    _metadata(snapshots[i]) if i < len(snapshots) and isinstance(snapshots[i], dict) else {}
+                    for i in indices
+                ]
         normalized["isTruncated"] = bool(m.get("isTruncated", False))
         sources_json = m.get("sourcesJson")
         if isinstance(sources_json, str) and len(sources_json) <= 100_000:

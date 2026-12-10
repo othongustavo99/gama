@@ -30,13 +30,14 @@ class MessageAdapter extends TypeAdapter<Message> {
       isTruncated: fields[8] == true,
       sourcesJson: fields[9] as String? ?? '',
       artifactsJson: fields[10] as String? ?? '',
+      variantMetadata: fields[11] as List?,
     );
   }
 
   @override
   void write(BinaryWriter writer, Message obj) {
     writer
-      ..writeByte(11)
+      ..writeByte(12)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -58,7 +59,9 @@ class MessageAdapter extends TypeAdapter<Message> {
       ..writeByte(9)
       ..write(obj.sourcesJson)
       ..writeByte(10)
-      ..write(obj.artifactsJson);
+      ..write(obj.artifactsJson)
+      ..writeByte(11)
+      ..write(obj.variantMetadata);
   }
 
   @override

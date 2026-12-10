@@ -77,6 +77,45 @@ void main() {
     await temp.delete(recursive: true);
   });
 
+  test('Hive reabre versões iguais com metadados próprios e descarta a versão vazia', () async {
+    var box = await Hive.openBox<Message>('variantes-persistidas');
+    final msg = Message(
+      id: 'm',
+      role: 'assistant',
+      conversationId: 'c',
+      content: 'Resposta',
+      variants: ['Texto antigo', 'Resposta'],
+      selectedVariantIndex: 1,
+      isTruncated: true,
+    );
+    msg.sources = [
+      {'title': 'Original'},
+    ];
+    msg.beginNewVariant(initialContent: 'Resposta');
+    expect(msg.sources, isEmpty);
+    expect(msg.isTruncated, isFalse);
+    msg.artifacts = [
+      {'filename': 'nova.pdf'},
+    ];
+    await box.put('m', msg);
+    await box.close();
+    box = await Hive.openBox<Message>('variantes-persistidas');
+    final saved = box.get('m')!;
+    expect(saved.artifacts.single['filename'], 'nova.pdf');
+    saved.beginNewVariant();
+    saved.discardCurrentVariant();
+    expect(saved.artifacts.single['filename'], 'nova.pdf');
+    saved.selectVariant(1);
+    expect(saved.sources.single['title'], 'Original');
+    expect(saved.isTruncated, isTrue);
+    expect(saved.artifacts, isEmpty);
+    saved.selectVariant(0);
+    expect(saved.sources, isEmpty);
+    expect(saved.artifacts, isEmpty);
+    expect(saved.isTruncated, isFalse);
+    await box.close();
+  });
+
   test(
     'reabertura consulta a tentativa e recupera a resposta uma única vez',
     () async {
@@ -105,6 +144,10 @@ void main() {
               'isTruncated': true,
               'sourcesJson': '[{"title":"Fonte"}]',
               'variants': ['Versão anterior', 'Texto completo'],
+              'variantMetadata': [
+                {'artifactsJson': '[{"filename":"anterior.pdf"}]'},
+                {'sourcesJson': '[{"title":"Fonte"}]', 'isTruncated': true},
+              ],
               'selectedVariantIndex': 1,
             },
           },
@@ -129,6 +172,10 @@ void main() {
       expect(message.variants, ['Versão anterior', 'Texto completo']);
       expect(message.sources.single['title'], 'Fonte');
       expect(message.isTruncated, isTrue);
+      message.selectVariant(0);
+      expect(message.artifacts.single['filename'], 'anterior.pdf');
+      expect(message.sources, isEmpty);
+      expect(message.isTruncated, isFalse);
       expect(reopened.generationNotices.value['resposta']?.status, 'completed');
       expect(calls, 1);
     },

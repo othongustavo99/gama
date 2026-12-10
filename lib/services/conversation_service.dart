@@ -255,6 +255,7 @@ class ConversationService extends ChangeNotifier {
           (local.content != remote.content ||
               local.attachmentMetadataJson != remote.attachmentMetadataJson ||
               !listEquals(local.variants, remote.variants) ||
+              !_sameVariantMetadata(local.variantMetadata, remote.variantMetadata) ||
               local.selectedVariantIndex != remote.selectedVariantIndex ||
               local.isTruncated != remote.isTruncated ||
               local.sourcesJson != remote.sourcesJson ||
@@ -265,6 +266,7 @@ class ConversationService extends ChangeNotifier {
         local.attachmentMetadataJson = remote.attachmentMetadataJson;
         local.variants = List<String>.from(remote.variants);
         local.selectedVariantIndex = remote.selectedVariantIndex;
+        local.variantMetadata = remote.variantMetadata;
         local.isTruncated = remote.isTruncated;
         local.sourcesJson = remote.sourcesJson;
         local.artifactsJson = remote.artifactsJson;
@@ -274,6 +276,11 @@ class ConversationService extends ChangeNotifier {
     }
     if (changed) notifyListeners();
   }
+
+  static bool _sameVariantMetadata(
+    List<Map<String, dynamic>> a, List<Map<String, dynamic>> b,
+  ) => a.length == b.length &&
+      Iterable<int>.generate(a.length).every((i) => mapEquals(a[i], b[i]));
 
   Future<Conversation> createConversation({
     String title = 'Nova conversa',
@@ -510,6 +517,7 @@ class ConversationService extends ChangeNotifier {
         timestamp: source.timestamp,
         attachmentMetadataJson: source.attachmentMetadataJson,
         variants: List<String>.from(source.variants),
+        variantMetadata: source.variantMetadata,
         selectedVariantIndex: source.selectedVariantIndex,
         isTruncated: source.isTruncated,
         sourcesJson: source.sourcesJson,

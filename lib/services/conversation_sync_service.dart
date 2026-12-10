@@ -472,10 +472,21 @@ class ConversationSyncService {
           index >= 0 &&
           index < remote.length &&
           remote[index] == text) {
-        final extra = previous
-            .where((v) => v.isNotEmpty && !remote.contains(v))
-            .toList();
-        m.variants = [...extra, ...remote];
+        final previousMetadata = m.variantMetadata;
+        final extra = [
+          for (var i = 0; i < previous.length; i++)
+            if (previous[i].isNotEmpty && !remote.contains(previous[i]) &&
+                !(i == m.selectedVariantIndex && text.startsWith(previous[i]))) i,
+        ];
+        final metadata = raw['variantMetadata'];
+        m.variantMetadata = [
+          for (final i in extra) previousMetadata[i],
+          for (var i = 0; i < remote.length; i++)
+            if (metadata is List && i < metadata.length) metadata[i]
+            else if (i < previous.length && previous[i] == remote[i]) previousMetadata[i]
+            else <String, dynamic>{},
+        ];
+        m.variants = [for (final i in extra) previous[i], ...remote];
         m.selectedVariantIndex = extra.length + index;
       }
     } else if (existing != null &&
@@ -705,6 +716,7 @@ class ConversationSyncService {
     'attachmentMetadataJson': m.attachmentMetadataJson,
     'variants': m.variants,
     'selectedVariantIndex': m.selectedVariantIndex,
+    if (m.isAssistant) 'variantMetadata': m.variantMetadata,
     'isTruncated': m.isTruncated,
     'sourcesJson': m.sourcesJson,
     'artifactsJson': m.artifactsJson,
@@ -916,6 +928,7 @@ class ConversationSyncService {
                           .map((v) => v.toString())
                           .toList()
                     : null,
+                variantMetadata: raw['variantMetadata'] as List?,
                 selectedVariantIndex:
                     int.tryParse(
                       (raw['selectedVariantIndex'] ?? 0).toString(),

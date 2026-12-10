@@ -1388,26 +1388,12 @@ class _ChatScreenState extends State<ChatScreen> {
       _codeFilesCache.clear();
       _messages = _service.getMessages(widget.conversationId);
       _artifactsByMessageId.clear();
-      for (final message in _messages) {
-        if (message.artifacts.isNotEmpty) {
-          _artifactsByMessageId[message.id] = message.artifacts
-              .where((a) => a['kind'] != 'image' || a['artifact_id'] != null)
-              .toList();
-        }
-      }
       _sourcesByMessageId.clear();
       _activityByMessageId.clear();
-      _truncatedMessageIds
-        ..clear()
-        ..addAll(
-          _messages.where((message) => message.isTruncated).map((m) => m.id),
-        );
+      _truncatedMessageIds.clear();
+      _beforeByMessageId.clear();
       for (final message in _messages) {
-        final savedSources = message.sources;
-        if (savedSources.isNotEmpty) {
-          _sourcesByMessageId[message.id] = savedSources;
-          _activityByMessageId[message.id] = ['Pesquisou na web'];
-        }
+        _showVariantMetadata(message);
       }
       _messageKeys.clear();
       _historyWindow.reset();
@@ -1683,8 +1669,36 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _selectResponseVariant(Message message, int index) async {
     if (_isLoading || index < 0 || index >= message.variants.length) return;
-    setState(() => message.selectVariant(index));
+    setState(() {
+      message.selectVariant(index);
+      _showVariantMetadata(message);
+      _windowsCodePanel = null;
+      _voiceReplyDisplayMessageId = null;
+    });
     await _service.updateMessageContent(message, message.content);
+  }
+
+  void _showVariantMetadata(Message message) {
+    final id = message.id;
+    final sources = message.sources;
+    _sourcesByMessageId[id] = sources;
+    _activityByMessageId[id] = [if (sources.isNotEmpty) 'Pesquisou na web'];
+    _artifactsByMessageId[id] = message.artifacts
+        .where((a) => a['kind'] != 'image' || a['artifact_id'] != null)
+        .toList();
+    _beforeByMessageId.remove(id);
+    if (message.isTruncated) {
+      _truncatedMessageIds.add(id);
+    } else {
+      _truncatedMessageIds.remove(id);
+    }
+    _codeFilesCache.remove(id);
+  }
+
+  void _discardVariant(Message? message) {
+    if (message == null) return;
+    message.discardCurrentVariant();
+    _showVariantMetadata(message);
   }
 
   bool _canReusePrompt(Message message) {
@@ -3018,6 +3032,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _storeGeneratedImage({
+    required int generationEpoch,
     required String data,
     required String mime,
     required String messageId,
@@ -3060,7 +3075,7 @@ class _ChatScreenState extends State<ChatScreen> {
       block = '\n[gama_image]\nmime:$mime\ndata:$data\n[/gama_image]\n';
     }
 
-    if (!mounted) return;
+    if (!mounted || !_generation.isCurrent(generationEpoch)) return;
     Message? target;
     for (final message in _messages) {
       if (message.id == messageId) {
@@ -3414,9 +3429,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _lastAttemptId = attemptId;
     assistantMessage.isTruncated = false;
     assistantMessage.sources = const <Map<String, dynamic>>[];
-    _truncatedMessageIds.remove(assistantMessage.id);
-    _sourcesByMessageId.remove(assistantMessage.id);
-    _activityByMessageId.remove(assistantMessage.id);
+    _showVariantMetadata(assistantMessage);
 
     setState(() {
       if (!isRegeneration) {
@@ -3625,6 +3638,7 @@ class _ChatScreenState extends State<ChatScreen> {
             final assistant = _messages.where((m) => m.isAssistant).toList();
             if (assistant.isNotEmpty) {
               final imageStore = _storeGeneratedImage(
+                generationEpoch: generationEpoch,
                 data: event.imageBase64!,
                 mime: event.imageMime ?? 'image/png',
                 messageId: assistant.last.id,
@@ -3716,7 +3730,7 @@ class _ChatScreenState extends State<ChatScreen> {
             _liveSpeech = null;
             if (speech != null) await speech.cancel();
             _stopGenerationClock();
-            latestAssistant?.discardCurrentVariant();
+            _discardVariant(latestAssistant);
             if (mounted) {
               setState(() {
                 _lastAttemptId = null;
@@ -3947,7 +3961,7 @@ class _ChatScreenState extends State<ChatScreen> {
       final failed = _messages.isNotEmpty && _messages.last.isAssistant
           ? _messages.last
           : null;
-      failed?.discardCurrentVariant();
+      _discardVariant(failed);
       setState(() {
         _failedAssistantMessageId = failed?.id;
         _chatErrorMessage = friendly;
@@ -4062,7 +4076,7 @@ class _ChatScreenState extends State<ChatScreen> {
           lastMessage.isAssistant &&
           lastMessage.content.isEmpty) {
         if (lastMessage.variants.isNotEmpty) {
-          lastMessage.discardCurrentVariant();
+          _discardVariant(lastMessage);
         } else {
           _messages.remove(lastMessage);
         }
@@ -5956,12 +5970,11 @@ class _ActivityTimeline extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final title = isRunning ? 'Atividade em andamento' : 'Etapas da resposta';
-    return Container(
-      margin: const EdgeInsets.only(top: 8),
-      decoration: BoxDecoration(
-        color: context.gama.surfaceCard,
+    final tile = Material(
+      color: context.gama.surfaceCard,
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: context.gama.borderSoft),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: context.gama.borderSoft),
       ),
       child: Theme(
         data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
@@ -6057,6 +6070,7 @@ class _ActivityTimeline extends StatelessWidget {
         ),
       ),
     );
+    return Padding(padding: const EdgeInsets.only(top: 8), child: tile);
   }
 }
 
