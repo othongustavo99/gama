@@ -113,12 +113,18 @@ def detect_talk_mode(
 
 
 _DEPTH_DETAILED = re.compile(
-    r"(?i)\b(detalh(?:e|ado|adamente)|completo|a fundo|profundamente|passo a passo|"
+    r"(?i)\b(detalh(?:e|ad[oa]|adamente)|complet[oa]|aprofunde|a fundo|profundamente|passo a passo|"
     r"an[aá]lise completa|explique tudo|tutorial|em profundidade|deep dive|in detail)\b"
 )
 _DEPTH_BRIEF = re.compile(
     r"(?i)\b(resum[ao]|breve|curt[ao]|em poucas palavras|sem enrolar|"
     r"direto ao ponto|bem r[aá]pido|s[oó] o essencial|tl;dr|succinct|briefly)\b"
+)
+_OUTPUT_LIMIT = re.compile(
+    r"(?i)\b(?:(?:s[oó]|somente|apenas|exclusivamente)\s+(?:com\s+)?"
+    r"(?:(?:o|a|os|as)\s+)?(?:resultado|resposta|tradu[cç][aã]o|hor[aá]rio|"
+    r"n[uú]meros?|(?:dois\s+)?algarismos|json)|"
+    r"(?:uma|duas|[1-3])\s+(?:frases?|linhas?)|sem explica[cç][aã]o)\b"
 )
 
 
@@ -128,6 +134,8 @@ def detect_response_depth(last_user: str, *, voice_mode: bool = False) -> str:
     Retorna brief | detailed | normal. Preferência explícita sobre comprimento.
     """
     text = (last_user or "").strip()
+    if _OUTPUT_LIMIT.search(text):
+        return "brief"
     if _DEPTH_DETAILED.search(text):
         return "detailed"
     if _DEPTH_BRIEF.search(text):

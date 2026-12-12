@@ -13,8 +13,8 @@ os.environ["DATA_DIR"] = tempfile.mkdtemp()
 os.environ["OPENROUTER_API_KEY"] = "k"
 import _httpx_stub  # noqa: F401,E402
 
-# stub do módulo de busca (evita dependências de rede)
-ws = types.ModuleType("app.web_search")
+# Substitua só a chamada de rede durante o teste. O roteador real deve
+# continuar disponível para os outros módulos coletados pelo pytest.
 SEARCHED = []
 
 
@@ -22,24 +22,6 @@ async def fake_search(q, max_results=8):
     SEARCHED.append(q)
     return [{"title": "Flutter 4", "url": "https://flutter.dev/news/", "snippet": "novidades"}]
 
-
-def fake_should_search(_query):
-    return True
-
-
-def fake_format_results(results):
-    return "\n".join(item.get("title", "") for item in results)
-
-
-def fake_web_enabled(_query):
-    return True
-
-
-ws.search_web = fake_search
-ws.should_search = fake_should_search
-ws._format_results = fake_format_results
-ws.web_tools_enabled_for_turn = fake_web_enabled
-sys.modules["app.web_search"] = ws
 
 from app.core import agent  # noqa: E402
 from app.core.memory import get_store  # noqa: E402
@@ -87,6 +69,7 @@ class CalcTest(unittest.TestCase):
                 agent.safe_calc(bad)
 
 
+@patch("app.web_search.search_web", new=fake_search)
 class AgentTest(unittest.TestCase):
     def run_agent(self, llm, text="oi", uid="u", urls=None):
         return asyncio.run(collect(agent.run_agent(llm, "m", [{"role": "user", "content": text}],
@@ -194,8 +177,8 @@ class AgentTest(unittest.TestCase):
         out, ex = asyncio.run(agent.execute_tool("forget_memory", {"about": "moro em Santos"}, ctx))
         self.assertEqual(ex["memory_forgotten"], ["Mora em: Santos"])
 
+    @patch.object(agent.settings, "MAX_TOOL_ROUNDS", 2)
     def test_tool_limit_forces_final_answer(self):
-        agent.settings.MAX_TOOL_ROUNDS = 2
         rounds = [[tc("get_datetime", {})], [tc("get_datetime", {}, "c2")], [{"type": "token", "text": "fim"}]]
         llm = FakeLLM(rounds)
         evs = self.run_agent(llm)

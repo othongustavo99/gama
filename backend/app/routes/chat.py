@@ -36,6 +36,7 @@ from ..core.chat_sources import add_sources
 from ..core.context import schedule_summary_refresh
 from ..core.conversations import get_conversation_store
 from ..core.url_fetch import extract_urls
+from ..core.turn_intent import local_tools
 from ..llm import LLMError
 from ..core.image_analyzer import analyze_images
 from ..core.document_builder import build_pdf, build_zip_from_files
@@ -1155,9 +1156,10 @@ async def chat(
         and llm.provider == "openrouter"
         and not has_current_github_link
     )
-    will_search = bool(
-        web_search_enabled and last_user and not use_agent and not direct_media_request and should_search(last_user)
+    web_available = bool(
+        web_search_enabled and last_user and not direct_media_request and web_tools_enabled_for_turn(last_user)
     )
+    will_search = web_available and not use_agent and should_search(last_user)
 
     # ZIPs são indexados no momento do anexo; ler o conteúdo para o modelo é
     # deliberadamente sob demanda. Conversa comum não chama o analisador.
@@ -1254,10 +1256,12 @@ async def chat(
 
             # --- pedido para esquecer algo ---
             forgotten: list[str] = []
-            _target = try_forget(last_user) if memory_enabled and last_user else None
+            # O conteúdo a traduzir ou resumir pode conter comandos citados.
+            write_memory = memory_enabled and local_tools(last_user) != frozenset()
+            _target = try_forget(last_user) if write_memory and last_user else None
             # Não delegar uma segunda exclusão ou uma paráfrase da preferência
             # ao agente e ao extrator assíncrono após o tratamento local.
-            allow_model_memory = memory_enabled and not _target and not any(
+            allow_model_memory = write_memory and not _target and not any(
                 response_preference(fact) for fact in try_extract_memories(last_user)
             )
             try:
@@ -1284,10 +1288,11 @@ async def chat(
                     model=model,
                     ollama_client=llm,
                     prefetched_sources=sources if will_search else None,
-                    enable_web_search=web_search_enabled and not use_agent,
+                    enable_web_search=web_available if use_agent else will_search,
+                    agent_search=use_agent,
                     prefetched_query=search_query,
                     user_id=uid,
-                    auto_memory=memory_enabled and not _target,
+                    auto_memory=write_memory and not _target,
                     enable_memory=memory_enabled,
                     enable_code_analyzer=code_analyzer_enabled,
                     voice_mode=bool(getattr(request, "voice_mode", False)),
@@ -1890,7 +1895,7 @@ async def chat(
                         gama_messages,
                         user_id=_uid_agent,
                         user_text=last_user,
-                        web_enabled=(web_search_enabled and web_tools_enabled_for_turn(last_user)),
+                        web_enabled=web_available,
                         user_urls=extract_urls(" ".join(_message_text(m.get("content")) for m in messages)),
                         image_enabled=(bool(plugin_flags.get("image_gen", True)) and bool(getattr(app_settings, "IMAGE_GEN_ENABLED", True))),
                         video_enabled=(bool(plugin_flags.get("video_gen", True)) and bool(getattr(app_settings, "VIDEO_GEN_ENABLED", True))),
@@ -1939,16 +1944,19 @@ async def chat(
                     agent_done = True
                 except ToolsUnsupported:
                     logger.warning("modelo %s sem tool calling; usando fluxo clássico", active_model)
-                    if web_search_enabled and last_user and should_search(last_user):
+                    if web_available and should_search(last_user):
                         try:
                             search_query = last_user.strip()[:200]
                             add_sources(sources, await search_web(search_query, max_results=5))
-                            from ..web_search import _format_results
-                            gama_messages.insert(1, {"role": "system", "content": _format_results(sources, search_query)})
-                            yield json.dumps({"gama_meta": {"phase": "thinking", "web_search": search_query,
-                                                           "sources": sources}}, ensure_ascii=False) + "\n"
                         except Exception as _e:
                             logger.warning("fallback search: %s", _e)
+                        from ..web_search import _format_results
+                        gama_messages.insert(1, {"role": "system", "content": _format_results(sources, search_query)})
+                        yield json.dumps({"gama_meta": {"phase": "thinking", "web_search": search_query,
+                                                       "sources": sources}}, ensure_ascii=False) + "\n"
+                    gama_messages.insert(1, {"role": "system", "content":
+                        "O modelo não tem acesso a ferramentas nesta resposta. "
+                        "Use apenas os resultados já fornecidos e não alegue outras consultas."})
 
             if not agent_done and not simple_flutter_download_files:
                 async for chunk in llm.stream_chat(

@@ -53,6 +53,7 @@ from .prompts import build_system_prompt
 from ..config import settings
 from ..web_search import should_search, search_web, _format_results
 from .chat_sources import add_sources
+from .turn_intent import forbids_web, local_tools
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,7 @@ class GamaCore:
         ollama_client,
         auto_memory: bool = True,
         enable_web_search: bool = True,
+        agent_search: bool = False,
         prefetched_sources: Optional[List[Dict[str, str]]] = None,
         prefetched_query: Optional[str] = None,
         user_id: Optional[str] = None,
@@ -134,10 +136,12 @@ class GamaCore:
 
         web_on = enable_web_search and getattr(settings, "WEB_SEARCH_ENABLED", True)
 
-        if web_on and last_user and should_search(last_user):
+        if web_on and not agent_search and last_user and (
+            prefetched_sources is not None or should_search(last_user)
+        ):
             query = last_user.strip()[:200]
             search_query = query
-            if not sources:
+            if prefetched_sources is None:
                 try:
                     sources = await search_web(query, max_results=5)
                 except Exception as e:
@@ -258,6 +262,8 @@ class GamaCore:
                 and isinstance(last_user, str)
                 and "http" in last_user.lower()
                 and not is_github_code
+                and not forbids_web(last_user)
+                and local_tools(last_user) is None
             ):
                 url_block = await build_url_context(last_user)
         except Exception as e:

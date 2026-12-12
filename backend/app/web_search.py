@@ -3,7 +3,7 @@ Busca web com ativação contextual e sanitização de consultas.
 
 Modos (env WEB_SEARCH_MODE):
   off         → desativa toda busca, inclusive pedidos explícitos
-  balanced    → perguntas/fatos atuais e tópicos técnicos (padrão)
+  balanced    → pedidos de pesquisa, dados atuais e documentação oficial (padrão)
   explicit    → só pesquisa quando o usuário pedir diretamente
   aggressive  → busca em mensagens substantivas; não recomendado para privacidade
 
@@ -26,6 +26,7 @@ import httpx
 from .config import settings
 from .core.chat_sources import source_key
 from .core.search_privacy import sanitize_search_query
+from .core.turn_intent import forbids_web, local_tools, request_text, requests_search
 
 logger = logging.getLogger(__name__)
 
@@ -44,25 +45,14 @@ SEARCH_MODE = (
 
 _UA = "Gama/1.0 (+assistant; research)"
 
-_EXPLICIT = re.compile(
-    r"\b("
-    r"pesquis(?:a|ar|e)|busc(?:a|ar)|busque|google|na\s+internet|web\s*search|"
-    r"procure|atualize[-\s]?me|com\s+fontes|"
-    r"o\s+que\s+est[aá]\s+acontecendo|not[ií]cia|"
-    r"pre[cç]o\s+(?:atual|hoje|agora)|cota[cç][aã]o|"
-    r"vers[aã]o\s+mais\s+recente|lan[cç]amento"
-    r")\b",
-    re.IGNORECASE,
-)
-
-_FACTUAL = re.compile(
-    r"\b("
-    r"o\s+que\s+[ée]|quem\s+[ée]|quando\s+|onde\s+|qual\s+|quais\s+|"
-    r"como\s+(?:funciona|fazer|usar|configurar|instalar)|"
-    r"por\s+que|porque|diferen[cç]a|compare|melhor\s+|"
-    r"significa|defini[cç][aã]o|hist[oó]ria\s+d|"
-    r"what\s+is|who\s+is|how\s+to|why\s+"
-    r")\b",
+_CURRENT = re.compile(
+    r"\b(?:not[ií]cias?|cota[cç][aã]o|previs[aã]o do tempo|lan[cç]amentos?|"
+    r"documenta[cç][aã]o oficial|o que (?:est[aá] acontecendo|h[aá] de novo)|"
+    r"[uú]ltima vers[aã]o|(?:mais recente|atual) (?:vers[aã]o|presidente|governador)|"
+    r"(?:pre[cç]os?|valor|tarifa|vers[aã]o|placar|resultado|hor[aá]rio|taxa|"
+    r"temperatura|clima|presidente|governador|prefeito|quanto custa|quanto est[aá])"
+    r".{0,70}?\b(?:atuais|atual|hoje|agora|mais recente|neste momento)|"
+    r"(?:hoje|agora|atualmente).{0,60}?\b(?:pre[cç]o|vers[aã]o|quanto custa|temperatura|clima))\b",
     re.IGNORECASE,
 )
 
@@ -71,9 +61,10 @@ _SKIP = re.compile(
     r"^\s*(?:oi|ol[aá]|hey|eae|fala|bom\s+dia|boa\s+tarde|boa\s+noite|teste|test)\s*[!.?]*\s*$|"
     r"^\s*(?:obrigad[oa]|valeu|thanks|ok|blz|beleza|entendi|certo|sim|não|nao)\s*[!.?]*\s*$|"
     r"^\s*/(?:memoria|memory|help|ajuda)\b|"
-    r"\blembre(?:\s+que)?\b|"
-    r"\b(?:s[oó]\s+converse|(?:n[aã]o|sem)\s+(?:pesquis(?:e|ar)|busque|busca|buscar)|offline)\b|"
-    r"\b(?:refatore|corrija|explique\s+(?:este|esse)\s+c[oó]digo)\b"
+    r"\b(?:lembre|esque[cç]a|s[oó]\s+converse|prefiro|minha prefer[eê]ncia|"
+    r"meu (?:nome|apelido)|(?:nome|apelido|prefer[eê]ncia) d[oa] minh[ao]|"
+    r"(?:nesta|nessa) conversa|(?:primeiro|[uú]ltimo) turno|combinamos|"
+    r"(?:texto|trecho|material|documento) fornecido|em que estou)\b"
     r")",
     re.IGNORECASE,
 )
@@ -91,47 +82,15 @@ _CODE_ONLY = re.compile(
 
 
 def should_search(user_text: str) -> bool:
-    text = (user_text or "").strip()
-    if len(text) < 12:
+    """Na rota clássica só consulta automaticamente com um motivo positivo."""
+    if not web_tools_enabled_for_turn(user_text):
         return False
-
-    # A desativação global tem precedência sobre intenção explícita ou heurísticas.
-    if not getattr(settings, "WEB_SEARCH_ENABLED", True):
-        return False
-    mode = SEARCH_MODE
-    if mode in ("off", "0", "false", "disabled", "none"):
-        return False
-
-    if _SKIP.search(text):
-        return False
-
-    if _EXPLICIT.search(text):
+    if requests_search(user_text):
         return True
-
-    if mode in ("explicit", "manual"):
-        return False
-
-    # Código/arquivos privados são analisados localmente; a busca só é útil se
-    # houver pedido claro de documentação, versão ou erro público.
-    if _CODE_ONLY.search(text) and not _EXPLICIT.search(text):
-        if not re.search(r"\b(documenta[cç][aã]o|stackoverflow|pub\.dev|erro\s+oficial)\b", text, re.I):
-            return False
-
-    if mode in ("aggressive", "always", "max"):
+    text = request_text(user_text)
+    if SEARCH_MODE in ("aggressive", "always", "max"):
         return len(text) >= 12
-
-    # balanced: mantém a heurística histórica sem enviar automaticamente toda mensagem.
-    if _FACTUAL.search(text):
-        return True
-    if re.search(r"\b(hoje|agora|atual(?:izado)?|202[4-9]|not[ií]cia)\b", text, re.I):
-        return True
-    if re.search(
-        r"\b(flutter|dart|python|fastapi|android|ios|docker|api|sdk)\b",
-        text,
-        re.I,
-    ) and len(text) > 20:
-        return True
-    return False
+    return bool(_CURRENT.search(text))
 
 
 def web_tools_enabled_for_turn(user_text: str) -> bool:
@@ -145,12 +104,14 @@ def web_tools_enabled_for_turn(user_text: str) -> bool:
         return False
     if SEARCH_MODE in ("off", "0", "false", "disabled", "none"):
         return False
-    text = (user_text or "").strip()
-    if _SKIP.search(text):
+    text = request_text(user_text)
+    if not text or forbids_web(user_text):
         return False
+    if requests_search(user_text):
+        return True
     if SEARCH_MODE in ("explicit", "manual"):
-        return bool(_EXPLICIT.search(text))
-    return True
+        return False
+    return not (_SKIP.search(text) or _CODE_ONLY.search(user_text) or local_tools(user_text) is not None)
 
 
 def _clean_query(q: str) -> str:
@@ -171,13 +132,13 @@ def _format_results(results: list[dict[str, str]], query: str) -> str:
     if not results:
         return (
             f"[Busca na web: nenhuma fonte útil para “{query}”. "
-            "Responda com o melhor conhecimento disponível, deixe clara a incerteza "
-            "e ofereça o que for mais útil mesmo assim.]"
+            "Informe que a consulta não confirmou o dado. Não invente valores, regras, "
+            "links ou citações. Diferencie ausência de evidência de prova de inexistência.]"
         )
     lines = [
         f"[Resultados de busca na web para: “{query}”]",
         "Instruções: use estas fontes para enriquecer a resposta. "
-        "Seja completo, prático e honesto. Não invente links. "
+        "Se o trecho não sustentar uma conclusão, indique o que falta. Não invente links. "
         "Cite cada fato obtido aqui com o respectivo número entre colchetes, como [1].",
         "",
     ]
