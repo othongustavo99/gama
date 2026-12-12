@@ -32,6 +32,7 @@ from ..web_search import should_search, search_web, web_tools_enabled_for_turn
 from ..core.memory import get_store, try_forget
 from ..core.memory_writer_v3 import consolidate_turn
 from ..core.agent import ToolsUnsupported, run_agent
+from ..core.chat_sources import add_sources
 from ..core.context import schedule_summary_refresh
 from ..core.conversations import get_conversation_store
 from ..core.url_fetch import extract_urls
@@ -1230,7 +1231,7 @@ async def chat(
                 ) + "\n"
 
                 try:
-                    sources = await search_web(search_query, max_results=8)
+                    sources = add_sources([], await search_web(search_query, max_results=8))
                 except Exception as e:
                     logger.warning("search failed: %s", e)
                     sources = []
@@ -1270,6 +1271,7 @@ async def chat(
                 yield json.dumps({"gama_meta": phase_meta}, ensure_ascii=False) + "\n"
 
             # --- monta contexto ---
+            prefetched_results = bool(sources)
             try:
                 uid = user_id
                 gama_messages, fact_saved, search_query, sources = await gama.build_messages(
@@ -1369,7 +1371,7 @@ async def chat(
             for change in memory_changes:
                 yield _memory_saved_event(change)
 
-            if sources and not will_search:
+            if sources and (not will_search or not prefetched_results):
                 yield json.dumps(
                     {
                         "gama_meta": {
@@ -1903,7 +1905,7 @@ async def chat(
                                 meta["web_search"] = ev["query"]
                             yield json.dumps({"gama_meta": meta}, ensure_ascii=False) + "\n"
                         elif kind == "sources":
-                            sources = ev["sources"]
+                            add_sources(sources, ev["sources"])
                             search_query = ev.get("query")
                             yield json.dumps(
                                 {"gama_meta": {"phase": "thinking", "web_search": search_query, "sources": sources}},
@@ -1928,9 +1930,12 @@ async def chat(
                     logger.warning("modelo %s sem tool calling; usando fluxo clássico", active_model)
                     if web_search_enabled and last_user and should_search(last_user):
                         try:
-                            _srcs = await search_web(last_user.strip()[:200], max_results=5)
+                            search_query = last_user.strip()[:200]
+                            add_sources(sources, await search_web(search_query, max_results=5))
                             from ..web_search import _format_results
-                            gama_messages.insert(1, {"role": "system", "content": _format_results(_srcs, last_user[:200])})
+                            gama_messages.insert(1, {"role": "system", "content": _format_results(sources, search_query)})
+                            yield json.dumps({"gama_meta": {"phase": "thinking", "web_search": search_query,
+                                                           "sources": sources}}, ensure_ascii=False) + "\n"
                         except Exception as _e:
                             logger.warning("fallback search: %s", _e)
 
@@ -2329,7 +2334,7 @@ async def chat(
                             journal_update(phase=phase_state[0])
                         event_sources = meta.get("sources")
                         if isinstance(event_sources, list):
-                            sources = event_sources
+                            add_sources(sources, event_sources)
                         event_artifact = meta.get("artifact")
                         if isinstance(event_artifact, dict) and event_artifact.get("artifact_id"):
                             if not any(a.get("artifact_id") == event_artifact["artifact_id"] for a in artifacts):

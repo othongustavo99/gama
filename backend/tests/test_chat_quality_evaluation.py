@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts.chat_quality_cases import CASES, initial_history
-from scripts.evaluate_chat import comparison, fingerprint, measure, run_cases, sources_for
+from scripts.evaluate_chat import comparison, fingerprint, measure, run_cases, source_coverage, sources_for
 
 
 def test_suite_has_distinct_cases_and_evidence_for_review():
@@ -72,3 +72,16 @@ def test_compare_requires_paired_finished_runs_and_preserves_unknown_cost():
     for change in [{"suite": "diferente"}, {"planned": ["b"]}, {"results": []}]:
         with pytest.raises(ValueError):
             comparison(base, {**base, **change})
+
+
+def test_comparison_detects_sources_lost_after_second_search():
+    a, b = sources_for("Linha Coral e Linha Jade")
+    turn = {"trace": [{"search": "Coral", "urls": [a["url"]]},
+                      {"search": "Jade", "urls": [b["url"]]}],
+            "events": [{"sources": [a]}, {"sources": [b]}]}
+    row = {"id": "pesquisa-01", "turns": [turn]}
+    assert "1/2 URLs" in source_coverage(row)
+    turn["events"].append({"sources": [a, b]})
+    assert "2/2 URLs" in source_coverage(row)
+    turn["events"].append({"sources": []})
+    assert "0/2 URLs" in source_coverage(row)

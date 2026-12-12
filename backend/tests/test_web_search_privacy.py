@@ -23,6 +23,14 @@ _web_search_spec.loader.exec_module(web_search)
 
 
 class SearchPrivacyTests(unittest.TestCase):
+    def test_explicit_requests_and_negation_in_portuguese(self):
+        with patch.object(web_search, "SEARCH_MODE", "explicit"), patch.object(settings, "WEB_SEARCH_ENABLED", True):
+            for check in (web_search.should_search, web_search.web_tools_enabled_for_turn):
+                self.assertTrue(check("Pesquise a tarifa da Linha Jade"))
+                self.assertTrue(check("Busque a ficha do teatro"))
+                self.assertFalse(check("Não busque a ficha do teatro"))
+                self.assertFalse(check("Responda sem pesquisar a tarifa da Linha Jade"))
+
     def test_removes_code_blocks_and_masks_secrets_and_personal_data(self):
         raw = (
             "Pesquise FastAPI docs e veja este token sk-or-v1-abcdefghijklmnopqrstuvwxyz123456 "

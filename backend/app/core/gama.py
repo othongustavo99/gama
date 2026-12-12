@@ -52,6 +52,7 @@ except ImportError:  # arquivo ainda não no deploy — app sobe sem sessão
 from .prompts import build_system_prompt
 from ..config import settings
 from ..web_search import should_search, search_web, _format_results
+from .chat_sources import add_sources
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +143,7 @@ class GamaCore:
                 except Exception as e:
                     logger.warning("search: %s", e)
                     sources = []
+            sources = add_sources([], sources)
             web_block = _format_results(sources, query)
 
         # Memória v2: bloco CORE estável no system prompt (bom para cache) e fatos

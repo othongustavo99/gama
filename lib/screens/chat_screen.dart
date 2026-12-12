@@ -64,6 +64,7 @@ import '../utils/friendly_error.dart';
 import '../utils/speech_recovery_policy.dart';
 import '../utils/generation_session.dart';
 import '../utils/chat_history_window.dart';
+import '../utils/chat_citations.dart';
 import '../utils/chat_message_presentation.dart';
 import '../utils/local_calendar.dart';
 import '../utils/chat_scroll_policy.dart';
@@ -938,31 +939,8 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  String _citationMarkdown(String messageId, String content) {
-    final sources = _sourcesByMessageId[messageId] ?? const [];
-    if (sources.isEmpty || !content.contains('[')) return content;
-    final chunks = content.split(RegExp(r'(```[\s\S]*?```)'));
-    for (var i = 0; i < chunks.length; i++) {
-      if (chunks[i].startsWith('```')) continue;
-      chunks[i] = chunks[i].replaceAllMapped(
-        RegExp(r'\[(\d{1,2})\](?!\s*\()'),
-        (match) {
-          final sourceIndex = int.tryParse(match.group(1) ?? '') ?? 0;
-          if (sourceIndex < 1 || sourceIndex > sources.length) {
-            return match.group(0)!;
-          }
-          final url = Uri.tryParse(
-            sources[sourceIndex - 1]['url']?.toString() ?? '',
-          );
-          if (url == null || !{'http', 'https'}.contains(url.scheme)) {
-            return match.group(0)!;
-          }
-          return '[${match.group(1)}](${url.toString()})';
-        },
-      );
-    }
-    return chunks.join();
-  }
+  String _citationMarkdown(String messageId, String content) =>
+      chatCitationMarkdown(content, _sourcesByMessageId[messageId] ?? const []);
 
   void _showPendingImagePreview(ProcessedAttachment attachment) {
     final path = attachment.sourcePath;
@@ -6045,20 +6023,17 @@ class _ActivityTimeline extends StatelessWidget {
                   final title =
                       (source['title'] ?? source['url'] ?? 'Fonte ${index + 1}')
                           .toString();
-                  final url = (source['url'] ?? source['link'] ?? '')
-                      .toString();
+                  final uri = chatSourceUri(source);
+                  final number = source['source_id'] ?? index + 1;
                   return Align(
                     alignment: Alignment.centerLeft,
                     child: TextButton.icon(
-                      onPressed: url.isEmpty
+                      onPressed: uri == null
                           ? null
-                          : () => launchUrl(
-                              Uri.parse(url),
-                              mode: LaunchMode.externalApplication,
-                            ),
+                          : () => launchUrl(uri, mode: LaunchMode.externalApplication),
                       icon: const Icon(Icons.open_in_new_rounded, size: 14),
                       label: Text(
-                        title,
+                        '[$number] $title',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),

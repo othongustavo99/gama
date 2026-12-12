@@ -24,6 +24,7 @@ from urllib.parse import quote
 import httpx
 
 from .config import settings
+from .core.chat_sources import source_key
 from .core.search_privacy import sanitize_search_query
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ _UA = "Gama/1.0 (+assistant; research)"
 
 _EXPLICIT = re.compile(
     r"\b("
-    r"pesquisa(?:r)?|busc(?:a|ar)|google|na\s+internet|web\s*search|"
+    r"pesquis(?:a|ar|e)|busc(?:a|ar)|busque|google|na\s+internet|web\s*search|"
     r"procure|atualize[-\s]?me|com\s+fontes|"
     r"o\s+que\s+est[aá]\s+acontecendo|not[ií]cia|"
     r"pre[cç]o\s+(?:atual|hoje|agora)|cota[cç][aã]o|"
@@ -71,7 +72,7 @@ _SKIP = re.compile(
     r"^\s*(?:obrigad[oa]|valeu|thanks|ok|blz|beleza|entendi|certo|sim|não|nao)\s*[!.?]*\s*$|"
     r"^\s*/(?:memoria|memory|help|ajuda)\b|"
     r"\blembre(?:\s+que)?\b|"
-    r"\b(?:s[oó]\s+converse|n[aã]o\s+pesquise|sem\s+busca|offline)\b|"
+    r"\b(?:s[oó]\s+converse|(?:n[aã]o|sem)\s+(?:pesquis(?:e|ar)|busque|busca|buscar)|offline)\b|"
     r"\b(?:refatore|corrija|explique\s+(?:este|esse)\s+c[oó]digo)\b"
     r")",
     re.IGNORECASE,
@@ -177,7 +178,7 @@ def _format_results(results: list[dict[str, str]], query: str) -> str:
         f"[Resultados de busca na web para: “{query}”]",
         "Instruções: use estas fontes para enriquecer a resposta. "
         "Seja completo, prático e honesto. Não invente links. "
-        "Incorpore os dados relevantes no texto (não precisa listar 'Fontes:' no final).",
+        "Cite cada fato obtido aqui com o respectivo número entre colchetes, como [1].",
         "",
     ]
     for i, r in enumerate(results, 1):
@@ -195,11 +196,11 @@ def _format_results(results: list[dict[str, str]], query: str) -> str:
 
 
 def _dedupe(items: list[dict[str, str]], limit: int) -> list[dict[str, str]]:
-    seen: set[str] = set()
+    seen = set()
     out: list[dict[str, str]] = []
     for it in items:
-        url = (it.get("url") or "").strip().rstrip("/")
-        key = url.lower() if url else (it.get("title") or "").lower()
+        url = (it.get("url") or "").strip()
+        key = source_key(url) if url else (it.get("title") or "").lower()
         if not key or key in seen:
             continue
         seen.add(key)

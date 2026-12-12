@@ -26,6 +26,7 @@ from typing import Any, AsyncIterator, Callable, Optional
 
 from ..config import settings
 from ..llm import LLMError
+from .chat_sources import add_sources
 from .memory import _stems, get_store, looks_sensitive, try_extract_memories, try_forget, fact_supported_by_user
 
 logger = logging.getLogger(__name__)
@@ -181,7 +182,8 @@ def _fmt_sources(results: list[dict]) -> str:
     if not results:
         return "Nenhum resultado útil. Diga isso ao usuário e responda com o que sabe, deixando clara a incerteza."
     lines = []
-    for i, r in enumerate(results, 1):
+    for r in results:
+        i = r["source_id"]
         lines.append(f"[{i}] {r.get('title', '')}\n{r.get('url', '')}\n{(r.get('snippet') or '')[:400]}")
     return "\n\n".join(lines)
 
@@ -197,12 +199,11 @@ async def execute_tool(name: str, args: dict, ctx: ToolContext) -> tuple[str, di
                 return "Erro: consulta vazia.", extras
             results = await search_web(query, max_results=6)
             ctx.used_web = True
-            for r in results:
-                if r.get("url"):
-                    ctx.allowed_urls.add(_norm_url(r["url"]))
-            ctx.sources = results
-            extras = {"query": query, "sources": results}
-            return UNTRUSTED_NOTE + _fmt_sources(results), extras
+            current = add_sources(ctx.sources, results)
+            for r in current:
+                ctx.allowed_urls.add(_norm_url(r["url"]))
+            extras = {"query": query, "sources": list(ctx.sources)}
+            return UNTRUSTED_NOTE + _fmt_sources(current), extras
 
         if name == "fetch_url":
             from .url_fetch import fetch_url_text
@@ -336,9 +337,9 @@ async def run_agent(
         msgs.insert(0, {"role": "system", "content": media_guidance})
     if web_enabled:
         citation_instruction = (
-            "Ao usar resultados da web, cite cada afirmação factual com links Markdown numerados "
-            "no próprio texto, no formato [1](URL), usando exatamente as URLs fornecidas pelos resultados. "
-            "Não invente números nem URLs de fontes."
+            "Ao usar resultados da web, cite cada afirmação factual logo após o trecho com o marcador "
+            "[n] da fonte correspondente. Preserve a numeração entre buscas. Se o usuário solicitar "
+            "buscas separadas, faça uma consulta por assunto. Use somente fontes recebidas neste turno."
         )
         if msgs and msgs[0].get("role") == "system":
             msgs[0] = {**msgs[0], "content": f"{msgs[0].get('content', '')}\n\n{citation_instruction}"}
@@ -438,10 +439,9 @@ async def run_agent(
                             yield tool_event
                 else:
                     result, extras = await execute_tool(c["name"], args, ctx)
-                # Mantém compatibilidade para integrações; o Flutter atual não renderiza
-                # as fontes como caixa separada na bolha de mensagem.
                 if c["name"] == "web_search":
-                    yield {"type": "sources", "query": str(args.get("query") or "")[:200], "sources": extras.get("sources", [])}
+                    yield {"type": "sources", "query": str(args.get("query") or "")[:200],
+                           "sources": extras.get("sources", list(ctx.sources))}
             if extras.get("memory_saved"):
                 yield {
                     "type": "memory_saved",

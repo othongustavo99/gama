@@ -166,6 +166,28 @@ def run(args):
     return int(any(r["verdict"] == "erro" for r in report["results"]))
 
 
+def source_coverage(row):
+    """Conta resultados que chegaram à última lista de fontes em cada turno."""
+    from app.core.chat_sources import source_key
+
+    searches = total = retained = 0
+    for turn in row["turns"]:
+        rounds = [e for e in turn.get("trace", []) if "search" in e]
+        searches += len(rounds)
+        expected = {source_key(url) for event in rounds for url in event["urls"]}
+        expected.discard(None)
+        last = next((e["sources"] for e in reversed(turn.get("events", []))
+                     if isinstance(e.get("sources"), list)), [])
+        delivered = {source_key(s.get("url", "")) for s in last if isinstance(s, dict)}
+        total += len(expected)
+        retained += len(expected & delivered)
+    if not searches:
+        return "sem consultas"
+    if not total:
+        return f"{searches} busca(s) sem resultados"
+    return f"{searches} busca(s), {retained}/{total} URLs preservadas"
+
+
 def comparison(first, second):
     if (first["format"] != 1 or second["format"] != 1 or first["suite"] != second["suite"] or
             first["planned"] != second["planned"]):
@@ -176,6 +198,8 @@ def comparison(first, second):
     lines = [f"{first['label']} ({first['model']})  /  {second['label']} ({second['model']})"]
     for a, b in zip(first["results"], second["results"]):
         lines.append(f"{a['id']:<20} {a['verdict']:<10} {b['verdict']:<10}")
+        if a["id"].startswith("pesquisa-") or a["id"] == "ferramentas-04":
+            lines.append(f"  Fontes | {source_coverage(a)} / {source_coverage(b)}")
     for report in (first, second):
         rows = report["results"]
         known = [r for r in rows if r["verdict"] != "pendente"]
