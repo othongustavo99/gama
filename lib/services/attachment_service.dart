@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 
 import '../core/constants.dart';
+import 'attachment_policy.dart';
 import 'settings_service.dart';
 import 'identity_service.dart';
 import 'auth_interceptor.dart';
@@ -51,7 +52,8 @@ class ProcessedAttachment {
 
 class AttachmentService {
   static const maxBytesPerFile = 50 * 1024 * 1024; // documentos/arquivos comuns
-  static const maxZipBytes = 200 * 1024 * 1024; // alinhado ao backend (200 MiB)
+  static const maxZipBytes =
+      200 * 1024 * 1024; // teto local, sujeito ao limite do servidor
   static const maxLocalZipFallbackBytes = 50 * 1024 * 1024;
   static const maxTextExtract = 200000;
 
@@ -135,11 +137,17 @@ class AttachmentService {
     }
     final bytes = await file.length();
     final kind = kindFor(ext);
-    final sizeLimit = kind == AttachmentKind.zip
-        ? maxZipBytes
-        : kind == AttachmentKind.video
-        ? maxVideoBytes
-        : maxBytesPerFile;
+    if (bytes == 0) {
+      throw FriendlyActionException(
+        '$name está vazio. Escolha um arquivo com conteúdo.',
+      );
+    }
+    final sizeLimit = switch (kind) {
+      AttachmentKind.zip => maxZipBytes,
+      AttachmentKind.video => maxVideoBytes,
+      AttachmentKind.image => maxImageBytes,
+      _ => maxBytesPerFile,
+    };
     if (bytes > sizeLimit) {
       final limitMb = sizeLimit ~/ (1024 * 1024);
       if (kind == AttachmentKind.zip) {
@@ -149,12 +157,39 @@ class AttachmentService {
           'node_modules, build e caches antes de compactar novamente.',
         );
       }
-      throw FriendlyActionException('$name é grande demais (máx. $limitMb MiB)');
+      throw FriendlyActionException(
+        '$name é grande demais (máx. $limitMb MiB)',
+      );
     }
 
+    if (const {
+      AttachmentKind.zip,
+      AttachmentKind.pdf,
+      AttachmentKind.document,
+      AttachmentKind.image,
+      AttachmentKind.video,
+    }.contains(kind)) {
+      await validateContainer(file, name, ext, bytes);
+    }
     switch (kind) {
       case AttachmentKind.text:
-        final text = await file.readAsString();
+        final decoded = StringBuffer();
+        try {
+          await for (final chunk in utf8.decoder.bind(file.openRead())) {
+            decoded.write(chunk);
+            if (decoded.length > maxTextExtract) break;
+          }
+        } on FormatException {
+          throw FriendlyActionException(
+            'Salve $name como texto UTF-8 e tente de novo.',
+          );
+        }
+        final text = decoded.toString();
+        if (text.trim().isEmpty || text.contains('\x00')) {
+          throw FriendlyActionException(
+            '$name não contém texto legível. Envie uma cópia em UTF-8.',
+          );
+        }
         return ProcessedAttachment(
           name: name,
           ext: ext,
@@ -169,19 +204,14 @@ class AttachmentService {
         // Project Analyzer: envia o caminho para MultipartFile sem carregar o
         // ZIP inteiro na RAM. Isso é especialmente importante para projetos grandes.
         try {
-          final summary = await _ingestProjectZip(path, name);
-          final id = summary['project_id']?.toString() ?? '';
-          if (id.isEmpty) {
-            throw Exception(
-              'O servidor não retornou o ID do projeto indexado.',
-            );
-          }
+          final summary = await _uploadFile(path, name, ext, bytes);
+          final id = _requireId(summary, 'project_id');
           final plan = summary['review_plan'];
           final preview = plan is Map
               ? 'Prévia de revisão profunda: ${plan['planned_files'] ?? 0} de '
-                  '${plan['eligible_files'] ?? 0} arquivos elegíveis planejados; '
-                  '${plan['omitted_files'] ?? 0} não selecionados. '
-                  'São estimativas de cobertura, não arquivos efetivamente analisados.'
+                    '${plan['eligible_files'] ?? 0} arquivos elegíveis planejados; '
+                    '${plan['omitted_files'] ?? 0} não selecionados. '
+                    'São estimativas de cobertura, não arquivos efetivamente analisados.'
               : '';
           final body =
               '[project_id:$id]\n'
@@ -196,20 +226,17 @@ class AttachmentService {
             bytes: bytes,
             sourcePath: path,
           );
-        } catch (e) {
-          // Se o servidor respondeu com erro, não esconda uma rejeição real usando
-          // o fallback. Para ZIPs grandes também evitamos uma descompactação local
-          // potencialmente pesada; o fallback antigo fica limitado a ZIPs pequenos.
-          if (e is DioException && e.response != null) {
-            throw Exception(_friendlyProjectUploadError(e, name));
-          }
-          if (bytes > maxLocalZipFallbackBytes) {
-            throw Exception(
-              'Não consegui indexar $name no servidor. Como o ZIP é grande, '
-              'não vou descompactá-lo localmente para evitar travamentos. '
-              'Confira a conexão e o limite de upload do backend e tente novamente. '
-              'Detalhe: $e',
-            );
+        } on DioException catch (error) {
+          // Só tente a leitura local em falhas de transporte, nunca após uma recusa.
+          if (error.response != null ||
+              bytes > maxLocalZipFallbackBytes ||
+              !const {
+                DioExceptionType.connectionError,
+                DioExceptionType.connectionTimeout,
+                DioExceptionType.receiveTimeout,
+                DioExceptionType.sendTimeout,
+              }.contains(error.type)) {
+            rethrow;
           }
           try {
             final data = await file.readAsBytes();
@@ -222,32 +249,21 @@ class AttachmentService {
               bytes: bytes,
               sourcePath: path,
             );
-          } catch (fallbackError) {
-            throw Exception('Falha ao processar $name: $fallbackError');
+          } catch (_) {
+            throw FriendlyActionException(
+              'Não consegui ler $name localmente. Confira o ZIP e tente novamente com conexão.',
+            );
           }
         }
-
       case AttachmentKind.pdf:
       case AttachmentKind.document:
-        String text;
-        try {
-          final summary = await _ingestProjectDocument(path, name, ext);
-          final id = summary['project_id']?.toString() ?? '';
-          if (id.isEmpty) {
-            throw Exception('O servidor não retornou o ID do documento.');
-          }
-          final typeLabel = ext == '.docx' ? 'DOCX' : 'PDF';
-          text =
-              '[project_id:$id]\n'
-              'Documento anexado: $name ($typeLabel). Use o Code Analyzer com este project_id; '
-              'não peça o arquivo de novo.';
-        } catch (e) {
-          // Preserve the existing searchable-text fallback for PDFs. DOCX has
-          // no legacy /extract path, so report the indexing failure explicitly.
-          text = ext == '.pdf'
-              ? await _extractViaApi(path, name)
-              : '[DOCX: $name]\nA indexação do documento falhou: $e';
-        }
+        final summary = await _uploadFile(path, name, ext, bytes);
+        final typeLabel = ext == '.docx' ? 'DOCX' : 'PDF';
+        final text =
+            summary['legacy_text'] as String? ??
+            '[project_id:${_requireId(summary, 'project_id')}]\n'
+                'Documento anexado: $name ($typeLabel). Use o Code Analyzer com este project_id; '
+                'não peça o arquivo de novo.';
         return ProcessedAttachment(
           name: name,
           ext: ext,
@@ -259,14 +275,7 @@ class AttachmentService {
         );
 
       case AttachmentKind.image:
-        // Nativo: NÃO converte em texto via /extract.
-        // Manda bytes base64 no chat para o modelo de visão ver a imagem.
-        if (bytes > maxImageBytes) {
-          throw FriendlyActionException(
-            '$name é grande demais para análise visual (máx. 8 MB). '
-            'Tente outra foto ou comprima.',
-          );
-        }
+        // A imagem segue em base64 junto com o pedido de chat.
         final data = await file.readAsBytes();
         final b64 = base64Encode(data);
         final mime = mimeFor(ext);
@@ -283,47 +292,30 @@ class AttachmentService {
         );
 
       case AttachmentKind.video:
-        try {
-          final uploaded = await _uploadVideo(path, name);
-          final id = uploaded['artifact_id']?.toString() ?? '';
-          if (id.isEmpty) {
-            throw Exception('O servidor não retornou o ID do vídeo.');
-          }
-          return ProcessedAttachment(
-            name: name,
-            ext: ext,
-            kind: AttachmentKind.video,
-            contentForModel: '[video_artifact_id:$id]\nVídeo anexado: $name.',
-            label: '$name (vídeo enviado)',
-            bytes: bytes,
-            sourcePath: path,
-          );
-        } catch (e) {
-          throw Exception('Não consegui enviar o vídeo $name: $e');
-        }
-
-      case AttachmentKind.audio:
+        final uploaded = await _uploadFile(path, name, ext, bytes);
+        final id = _requireId(uploaded, 'artifact_id');
         return ProcessedAttachment(
           name: name,
           ext: ext,
           kind: kind,
-          contentForModel:
-              '[Áudio: $name, $bytes bytes]\n'
-              'Transcrição automática ainda não está ativa.',
-          label: '$name (áudio)',
+          contentForModel: '[video_artifact_id:$id]\nVídeo anexado: $name.',
+          label: '$name (vídeo enviado)',
           bytes: bytes,
           sourcePath: path,
         );
 
+      case AttachmentKind.audio:
+        throw const FriendlyActionException(
+          'A transcrição de áudio ainda não está disponível. Envie o texto ou use o ditado.',
+        );
       case AttachmentKind.other:
-        return ProcessedAttachment(
-          name: name,
-          ext: ext,
-          kind: kind,
-          contentForModel: '[Arquivo: $name, $bytes bytes, tipo $ext]',
-          label: name,
-          bytes: bytes,
-          sourcePath: path,
+        if (const {'.xls', '.xlsx', '.ods'}.contains(ext)) {
+          throw const FriendlyActionException(
+            'Exporte a aba desejada como CSV em UTF-8 antes de anexar.',
+          );
+        }
+        throw FriendlyActionException(
+          'Não consigo ler $name. Envie PDF, DOCX, ZIP, texto, imagem ou vídeo compatível.',
         );
     }
   }
@@ -352,8 +344,7 @@ class AttachmentService {
         continue;
       }
       final ext = p.extension(name).toLowerCase();
-      if (!textExts.contains(ext)) {
-        buf.writeln('\n(ignorado binário: $name)');
+      if (!textExts.contains(ext) || file.size > maxTextExtract * 4) {
         continue;
       }
       try {
@@ -378,34 +369,17 @@ class AttachmentService {
       }
     }
     if (files == 0) {
-      buf.writeln('\nNenhum texto legível no ZIP.');
+      throw const FormatException('Nenhum texto legível no ZIP.');
     }
     return buf.toString();
   }
 
-  String _friendlyProjectUploadError(DioException error, String name) {
-    final status = error.response?.statusCode;
-    final responseData = error.response?.data;
-    String detail = '';
-    if (responseData is Map) {
-      detail = (responseData['detail'] ?? responseData['message'] ?? '')
-          .toString();
-    } else if (responseData is String) {
-      detail = responseData.trim();
-    }
-    if (status == 413) {
-      return '$name foi recusado porque o servidor ou proxy limitou o tamanho '
-          'do envio. O app aceita até ${maxZipBytes ~/ (1024 * 1024)} MiB, '
-          'mas a hospedagem pode ter um limite menor. Confira MAX_UPLOAD_MB / '
-          'MAX_BODY_MB e remova .git, venv, node_modules, build e caches. '
-          '${detail.isEmpty ? '' : 'Detalhe: $detail'}';
-    }
-    if (status == 400 && detail.isNotEmpty) {
-      return 'O servidor não aceitou $name: $detail';
-    }
-    return 'Não foi possível indexar $name no servidor'
-        '${status == null ? '' : ' (HTTP $status)'}'
-        '${detail.isEmpty ? '' : ': $detail'}';
+  String _requireId(Map<String, dynamic> data, String key) {
+    final id = data[key];
+    if (id is String && id.trim().isNotEmpty && data['ok'] != false) return id;
+    throw const FriendlyActionException(
+      'O servidor não confirmou o processamento. Tente anexar novamente.',
+    );
   }
 
   bool _isSensitiveArchivePath(String path) {
@@ -535,117 +509,125 @@ class AttachmentService {
         .any((part) => junkDirs.contains(part.toLowerCase()));
   }
 
-  Future<Map<String, dynamic>> _ingestProjectZip(
-    String path,
-    String name,
-  ) async {
+  Dio _client() {
     final dio = Dio(
       BaseOptions(
         baseUrl: SettingsService.instance.baseUrl,
         headers: AppConstants.authHeaders,
-        connectTimeout: const Duration(seconds: 30),
+        connectTimeout: const Duration(seconds: 15),
         sendTimeout: const Duration(minutes: 5),
         receiveTimeout: const Duration(minutes: 5),
       ),
     );
-    if (!dio.interceptors.any((i) => i is GammaAuthInterceptor)) {
-      dio.interceptors.add(GammaAuthInterceptor(client: dio));
-    }
-    final form = FormData.fromMap({
-      'file': await MultipartFile.fromFile(path, filename: name),
-    });
-    final res = await dio.post(
-      '/project/ingest',
-      data: form,
-      options: Options(headers: {'X-User-Id': IdentityService.instance.userId}),
-    );
-    final data = res.data;
-    if (data is Map<String, dynamic>) return data;
-    return Map<String, dynamic>.from(data as Map);
+    dio.interceptors.add(GammaAuthInterceptor(client: dio));
+    return dio;
   }
 
-  Future<Map<String, dynamic>> _uploadVideo(String path, String name) async {
-    final dio = Dio(
-      BaseOptions(
-        baseUrl: SettingsService.instance.baseUrl,
-        headers: AppConstants.authHeaders,
-        connectTimeout: const Duration(seconds: 30),
-        sendTimeout: const Duration(minutes: 3),
-        receiveTimeout: const Duration(minutes: 3),
-      ),
-    );
-    if (!dio.interceptors.any((i) => i is GammaAuthInterceptor)) {
-      dio.interceptors.add(GammaAuthInterceptor(client: dio));
+  Future<AttachmentLimits?> _limits(Dio dio) async {
+    try {
+      final result = await dio.get(
+        '/project/attachments/capabilities',
+        options: Options(receiveTimeout: const Duration(seconds: 10)),
+      );
+      return AttachmentLimits.parse(result.data);
+    } on DioException catch (error) {
+      // Instalações anteriores à fase 5.1 só conhecem os limites locais.
+      if (const {404, 405}.contains(error.response?.statusCode)) return null;
+      rethrow;
     }
-    final form = FormData.fromMap({
-      'file': await MultipartFile.fromFile(path, filename: name),
-    });
-    final response = await dio.post(
-      '/media/videos',
-      data: form,
-      options: Options(headers: {'X-User-Id': IdentityService.instance.userId}),
-    );
-    final data = response.data;
-    return data is Map<String, dynamic>
-        ? data
-        : Map<String, dynamic>.from(data as Map);
   }
 
-  Future<Map<String, dynamic>> _ingestProjectDocument(
+  Future<void> validateImages(List<ProcessedAttachment> attachments) async {
+    final images = attachments.where((a) => a.isNativeImage);
+    if (images.isEmpty) return;
+    final dio = _client();
+    try {
+      final limits = await _limits(dio);
+      limits?.checkImages(images.map((a) => a.imageBase64!.length));
+    } finally {
+      dio.close();
+    }
+  }
+
+  Future<Map<String, dynamic>> _uploadFile(
     String path,
     String name,
     String ext,
+    int size,
   ) async {
-    final dio = Dio(
-      BaseOptions(
-        baseUrl: SettingsService.instance.baseUrl,
-        headers: AppConstants.authHeaders,
-        connectTimeout: const Duration(seconds: 30),
-        receiveTimeout: const Duration(seconds: 180),
-      ),
-    );
-    if (!dio.interceptors.any((i) => i is GammaAuthInterceptor)) {
-      dio.interceptors.add(GammaAuthInterceptor(client: dio));
-    }
-    final form = FormData.fromMap({
-      'file': await MultipartFile.fromFile(path, filename: name),
-    });
-    final route = ext == '.docx'
-        ? '/project/ingest/docx'
-        : '/project/ingest/pdf';
-    final res = await dio.post(
-      route,
-      data: form,
-      options: Options(headers: {'X-User-Id': IdentityService.instance.userId}),
-    );
-    final data = res.data;
-    if (data is Map<String, dynamic>) return data;
-    return Map<String, dynamic>.from(data as Map);
-  }
-
-  Future<String> _extractViaApi(String path, String name) async {
+    final dio = _client();
+    final owner = IdentityService.instance.userId;
     try {
-      final dio = Dio(
-        BaseOptions(
-          baseUrl: SettingsService.instance.baseUrl,
-          headers: AppConstants.authHeaders,
-          connectTimeout: const Duration(seconds: 20),
-          receiveTimeout: const Duration(seconds: 120),
-        ),
-      );
-      if (!dio.interceptors.any((i) => i is GammaAuthInterceptor)) {
-        dio.interceptors.add(GammaAuthInterceptor(client: dio));
+      final limits = await _limits(dio);
+      limits?.checkUpload(ext, size, name);
+      final route = switch (ext) {
+        '.zip' => '/project/ingest',
+        '.pdf' => '/project/ingest/pdf',
+        '.docx' => '/project/ingest/docx',
+        _ => '/media/videos',
+      };
+      Future<Map<String, dynamic>> send(String endpoint) async {
+        final part = await MultipartFile.fromFile(path, filename: name);
+        if (part.length != size || owner != IdentityService.instance.userId) {
+          throw const FriendlyActionException(
+            'O arquivo ou a conta mudou durante o envio. Selecione o anexo novamente.',
+          );
+        }
+        final response = await dio.post(
+          endpoint,
+          data: FormData.fromMap({'file': part}),
+        );
+        final data = response.data;
+        if (data is! Map<String, dynamic> ||
+            owner != IdentityService.instance.userId) {
+          throw const FriendlyActionException(
+            'Não foi possível confirmar o envio do anexo.',
+          );
+        }
+        return data;
       }
-      final form = FormData.fromMap({
-        'file': await MultipartFile.fromFile(path, filename: name),
-      });
-      final res = await dio.post('/extract', data: form);
-      final data = res.data as Map<String, dynamic>;
-      final text = (data['text'] as String?)?.trim() ?? '';
-      if (text.isEmpty) return '[PDF: $name]\nExtração vazia.';
-      return text;
-    } catch (e) {
-      return '[PDF: $name]\nExtração falhou ($e).';
+
+      try {
+        return await send(route);
+      } on DioException catch (error) {
+        if (limits != null ||
+            ext != '.pdf' ||
+            !const {404, 405}.contains(error.response?.statusCode)) {
+          rethrow;
+        }
+        // Somente servidores antigos sem a rota de indexação recebem outro envio.
+        final legacy = await send('/extract');
+        final content = legacy['text'];
+        if (legacy['ok'] != true ||
+            content is! String ||
+            content.trim().isEmpty) {
+          throw const FriendlyActionException(
+            'Não consegui extrair texto deste PDF.',
+          );
+        }
+        return {'legacy_text': content.trim()};
+      }
+    } on DioException catch (error) {
+      final status = error.response?.statusCode;
+      if (status == 413) {
+        throw FriendlyActionException(
+          '$name excedeu o limite do servidor ou da hospedagem. Reduza o arquivo e tente de novo.',
+        );
+      }
+      if (status == 400 || status == 415 || status == 422) {
+        final data = error.response?.data;
+        final detail = data is Map ? data['detail'] : null;
+        final hint =
+            detail is String &&
+                detail.length <= 180 &&
+                !detail.contains(RegExp(r'[<>\r\n]'))
+            ? detail
+            : 'Confira o formato e envie uma cópia íntegra e sem senha.';
+        throw FriendlyActionException('Não consegui ler $name. $hint');
+      }
+      rethrow;
+    } finally {
+      dio.close();
     }
   }
 

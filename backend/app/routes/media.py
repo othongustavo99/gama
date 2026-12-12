@@ -17,7 +17,7 @@ from ..core.video_jobs import get_job, list_jobs, public_job, update_job
 from ..core.net_safety import safe_get, UnsafeURLError
 from ..core.video_gen import fetch_generated_video
 from ..config import settings
-from ._upload import read_upload_limited
+from ._upload import VIDEO_EXTENSIONS, attachment_limits, read_upload_limited
 
 router = APIRouter(prefix="/media", tags=["media"])
 public_router = APIRouter(tags=["media-public"])
@@ -31,14 +31,20 @@ async def upload_video(
     """Guarda vídeo anexado para análise/edição e devolve o ID usado pelo chat."""
     filename = Path(file.filename or "video.mp4").name
     suffix = Path(filename).suffix.lower()
-    if suffix not in {".mp4", ".m4v", ".mov", ".webm", ".mkv"}:
+    if suffix not in VIDEO_EXTENSIONS:
         raise HTTPException(415, "Formato de vídeo não suportado. Use MP4, MOV, WebM ou MKV.")
     try:
-        data = await read_upload_limited(file, limit=50 * 1024 * 1024)
+        data = await read_upload_limited(file, limit=attachment_limits()["upload_bytes"][suffix])
     finally:
         await file.close()
     if len(data) < 128:
         raise HTTPException(400, "O arquivo de vídeo está vazio ou incompleto.")
+    if suffix in {".webm", ".mkv"}:
+        valid = data.startswith(bytes.fromhex("1a45dfa3"))
+    else:
+        valid = data[4:8] in {b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"}
+    if not valid:
+        raise HTTPException(400, "O conteúdo do vídeo não corresponde ao formato indicado.")
     mime = file.content_type or mimetypes.guess_type(filename)[0] or "video/mp4"
     try:
         saved = save_artifact(

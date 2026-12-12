@@ -90,15 +90,20 @@ def extract_pages_detailed(
     try:
         reader = PdfReader(io.BytesIO(pdf_bytes))
     except Exception as exc:
-        raise ValueError(f"PDF inválido ou corrompido: {exc}") from exc
+        raise ValueError("PDF inválido ou corrompido. Exporte uma nova cópia.") from exc
 
     if getattr(reader, "is_encrypted", False):
         try:
-            reader.decrypt("")
+            unlocked = reader.decrypt("")
         except Exception as exc:
-            raise ValueError("PDF criptografado; não é possível extrair texto") from exc
+            raise ValueError("PDF protegido. Envie uma cópia sem senha.") from exc
+        if not unlocked:
+            raise ValueError("PDF protegido. Envie uma cópia sem senha.")
 
-    total_pages = len(reader.pages)
+    try:
+        total_pages = len(reader.pages)
+    except Exception as exc:
+        raise ValueError("O PDF não contém uma estrutura de páginas legível.") from exc
     page_limit = max(1, min(int(max_pages), MAX_PAGES))
     process_count = min(total_pages, page_limit)
     stats: dict[str, Any] = {

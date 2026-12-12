@@ -29,7 +29,7 @@ from ..core.code_analyzer import (
 from ..core.code_analyzer.index_store import load_meta
 from ..core.code_analyzer.pipeline import build_query_context_async, build_coverage_report
 from ..core.code_analyzer.source_detector import parse_github_url
-from ._upload import read_upload_limited
+from ._upload import attachment_limits, read_upload_limited
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/project", tags=["project", "code-analyzer"])
@@ -58,6 +58,12 @@ def _require_project_owner(project_id: str, user_id: str) -> dict:
     return meta
 
 
+@router.get("/attachments/capabilities")
+async def project_attachment_capabilities():
+    """Limites desta instalação para o app consultar antes de iniciar o multipart."""
+    return attachment_limits()
+
+
 @router.post("/ingest")
 async def project_ingest(
     file: UploadFile = File(...),
@@ -66,7 +72,7 @@ async def project_ingest(
     name = file.filename or "project.zip"
     if not name.lower().endswith(".zip"):
         raise HTTPException(400, "Envie um arquivo .zip")
-    raw = await read_upload_limited(file)
+    raw = await read_upload_limited(file, attachment_limits()["upload_bytes"][".zip"])
     if len(raw) < 64:
         raise HTTPException(400, "ZIP inválido ou vazio")
     try:
@@ -119,7 +125,7 @@ async def project_ingest_pdf(
     if not name.lower().endswith(".pdf"):
         raise HTTPException(400, "Envie um arquivo .pdf")
     raw = await read_upload_limited(file)
-    if len(raw) < 64:
+    if len(raw) < 64 or b"%PDF-" not in raw[:1024]:
         raise HTTPException(400, "PDF inválido ou vazio")
     try:
         summary = ingest_pdf(raw, name=name, user_id=user_id)

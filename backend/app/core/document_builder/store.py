@@ -29,6 +29,11 @@ _STORE_LOCK = threading.RLock()
 _ID_RE = re.compile(r"^[a-f0-9]{16}$")
 
 
+def artifact_file_limit() -> int:
+    """Teto por arquivo, independente do espaço livre no momento da escrita."""
+    return min(_MAX_FILE_BYTES, _MAX_TOTAL_BYTES)
+
+
 class ArtifactStorageLimitError(ValueError):
     """O volume atingiu o limite configurado para artefatos."""
 

@@ -308,6 +308,7 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _showSlashSuggestions = false;
   bool _attachmentProcessingFailed = false;
   int _attachmentsInProgress = 0;
+  final _attachingPaths = <String>{};
   Completer<void>? _attachmentsReady;
   bool _waitingForAttachment = false;
   String? _processingLabel;
@@ -2789,6 +2790,12 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _addPath(String path) async {
+    if (!mounted) return;
+    if (_attachments.any((a) => a.sourcePath == path) ||
+        !_attachingPaths.add(path)) {
+      _snack('Este arquivo já está anexado.');
+      return;
+    }
     final name = path.split(RegExp(r'[/\\]')).last;
     final isZip = name.toLowerCase().endsWith('.zip');
     if (_attachmentsInProgress == 0) {
@@ -2810,6 +2817,7 @@ class _ChatScreenState extends State<ChatScreen> {
         sourcePath: path,
         conversationId: widget.conversationId,
       );
+      if (!mounted) return;
       setState(() {
         _attachments.add(processed);
       });
@@ -2817,6 +2825,7 @@ class _ChatScreenState extends State<ChatScreen> {
       _attachmentProcessingFailed = true;
       _showActionError(e, stack, acao: 'anexar o arquivo');
     } finally {
+      _attachingPaths.remove(path);
       _attachmentsInProgress--;
       if (_attachmentsInProgress == 0) {
         final ready = _attachmentsReady;
@@ -3299,6 +3308,15 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     }
 
+    if (_attachments.any((a) => a.isNativeImage)) {
+      try {
+        await _attachmentService.validateImages(List.of(_attachments));
+      } catch (error, stack) {
+        _showActionError(error, stack, acao: 'verificar as imagens');
+        return;
+      }
+      if (!mounted) return;
+    }
     final voiceRequested =
         (_speakNextReply || SettingsService.instance.ttsAuto) &&
         (pluginFlags['tts'] ?? true) &&

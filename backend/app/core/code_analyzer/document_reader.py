@@ -21,12 +21,14 @@ def extract_docx_segments(docx_bytes: bytes) -> list[dict[str, Any]]:
                 info = archive.getinfo("word/document.xml")
             except KeyError as exc:
                 raise ValueError("DOCX inválido: conteúdo principal não encontrado") from exc
+            if info.flag_bits & 1:
+                raise ValueError("DOCX protegido. Envie uma cópia sem senha.")
             if info.file_size > _MAX_XML_BYTES:
                 raise ValueError("Documento DOCX muito grande para leitura segura")
             if info.compress_size and info.file_size / info.compress_size > 200:
                 raise ValueError("Documento DOCX recusado por compressão suspeita")
             xml = archive.read(info)
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, NotImplementedError) as exc:
         raise ValueError("O arquivo enviado não é um DOCX válido") from exc
 
     if b"<!DOCTYPE" in xml.upper() or b"<!ENTITY" in xml.upper():

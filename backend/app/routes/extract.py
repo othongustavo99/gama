@@ -29,9 +29,9 @@ def _clip(text: str) -> str:
 
 @router.post("/extract")
 async def extract_file(file: UploadFile = File(...)):
-    raw = await read_upload_limited(file)
-    if len(raw) > MAX_BYTES:
-        raise HTTPException(status_code=400, detail="Arquivo maior que 50 MB")
+    raw = await read_upload_limited(file, MAX_BYTES)
+    if not raw:
+        raise HTTPException(400, "O arquivo está vazio.")
 
     name = file.filename or "arquivo"
     lower = name.lower()
@@ -39,6 +39,8 @@ async def extract_file(file: UploadFile = File(...)):
     try:
         if lower.endswith(".pdf"):
             text = _extract_pdf(raw)
+            if not text.strip():
+                raise HTTPException(400, "PDF sem texto extraível. Envie uma versão com texto selecionável.")
             return {"ok": True, "kind": "pdf", "name": name, "text": _clip(text)}
 
         if lower.endswith(".zip"):
@@ -77,9 +79,11 @@ async def extract_file(file: UploadFile = File(...)):
         )
     except HTTPException:
         raise
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(400, "ZIP inválido ou incompleto.") from exc
     except Exception as e:
         logger.exception("extract failed")
-        raise HTTPException(status_code=500, detail=f"Falha na extração: {e}")
+        raise HTTPException(status_code=500, detail="Falha na extração do arquivo.") from e
 
 
 async def _describe_image(raw: bytes, name: str) -> str:
@@ -130,7 +134,12 @@ def _extract_pdf(raw: bytes) -> str:
     except ImportError as e:
         raise RuntimeError("pypdf não instalado. Rode: pip install pypdf") from e
 
-    reader = PdfReader(io.BytesIO(raw))
+    try:
+        reader = PdfReader(io.BytesIO(raw))
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise ValueError("PDF protegido")
+    except Exception as exc:
+        raise HTTPException(400, "PDF inválido, incompleto ou protegido por senha.") from exc
     parts = []
     for i, page in enumerate(reader.pages):
         try:
