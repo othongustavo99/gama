@@ -135,7 +135,7 @@ def _is_stable_addressing_preference(fact: dict) -> bool:
 def _is_global_behavior_rule(fact: dict) -> bool:
     """Regras de forma/estilo, inclusive registros antigos não categorizados."""
     text = _norm(str(fact.get("text") or "")).strip()
-    if fact.get("category") == "behavior" or text.startswith("comportamento:"):
+    if fact.get("category") == "behavior" or text.startswith("comportamento:") or response_preference(text):
         return True
     if re.match(r"^(?:prefere|preferencia|quero que|gostaria que)\b", text):
         return bool(re.search(
@@ -186,6 +186,38 @@ _STOPWORDS = set(
 def _norm(s: str) -> str:
     s = unicodedata.normalize("NFKD", s or "")
     return "".join(c for c in s if not unicodedata.combining(c)).lower()
+
+
+def response_preference(text: str) -> Optional[str]:
+    """Somente escolhas simples e globais. Preserve regras condicionais ou compostas."""
+    value = _norm(text).strip(" .!")
+    match = re.fullmatch(
+        r"(?:prefere|preferencia|comportamento)\s*:\s*"
+        r"(?:sempre )?(?:responda|responder|respostas?) (?:sempre )?(.+)", value,
+    )
+    if not match:
+        return None
+    value = match.group(1)
+    if re.fullmatch(r"(?:em )?(?:topicos|lista|listas|paragrafos|texto corrido|prosa)", value):
+        return "format"
+    if re.fullmatch(r"(?:curtas?|breves?|longas?|detalhadas?|concisas?)", value):
+        return "length"
+    return None
+
+
+def _current_preferences(facts: List[dict]) -> dict[str, dict]:
+    """Conflitos legados ficam disponíveis no editor, mas só a última escolha vai ao modelo."""
+    result = {}
+    for fact in facts:
+        key = response_preference(str(fact.get("text") or ""))
+        if not key:
+            continue
+        previous = result.get(key, {})
+        if (fact.get("updated_at") or fact.get("created_at") or "") >= (
+            previous.get("updated_at") or previous.get("created_at") or ""
+        ):
+            result[key] = fact
+    return result
 
 
 def _stem(tok: str) -> str:
@@ -382,6 +414,16 @@ class MemoryStore:
                 self._write(data)
                 return self._normalize(existing)
 
+            # Formato e extensão podem coexistir. Uma correção usa o mesmo
+            # registro e o mesmo fluxo de desfazer das outras atualizações.
+            dimension = response_preference(text)
+            if dimension:
+                current = _current_preferences(facts).get(dimension)
+                if current:
+                    if current["text"].lower() == low and not pinned:
+                        return self._normalize(current)
+                    return touch(current, text)
+
             # 1) duplicata exata
             for f in facts:
                 if str(f.get("text", "")).lower() == low:
@@ -408,6 +450,8 @@ class MemoryStore:
             for f in facts:
                 ftext = str(f.get("text", ""))
                 if _label_of(ftext) != label:
+                    continue
+                if dimension or response_preference(ftext):
                     continue
                 f_stems = _stems(ftext)
                 near = _jaccard(new_stems, f_stems) >= 0.8
@@ -630,8 +674,12 @@ class MemoryStore:
         rules = [f for f in self.list_facts() if _is_global_behavior_rule(f)]
         if not rules:
             return ""
+        current = _current_preferences(rules)
         body = []
         for f in rules:
+            dimension = response_preference(f["text"])
+            if dimension and current[dimension] is not f:
+                continue
             t = re.sub(r"^\s*Comportamento\s*:\s*", "", f["text"], flags=re.I)
             body.append(f"- {t}")
         return "REGRAS DE COMPORTAMENTO DO USUÁRIO\n" + "\n".join(body)
@@ -815,6 +863,10 @@ def _structured_facts(text: str) -> List[str]:
     return out
 
 
+def negated_preference(text: str) -> bool:
+    return bool(re.search(r"(?i)\bn[aã]o\s+(?:prefiro|quero\s+que\s+voc[eê]\s+responda)\b", text))
+
+
 def try_extract_memories(user_text: str) -> List[str]:
     """Extração rápida por regex (síncrona, no início do turno).
 
@@ -830,10 +882,21 @@ def try_extract_memories(user_text: str) -> List[str]:
     if re.match(r"(?i)^(?:exemplo|hip[oó]tese|suponha|imagine|e se|em um exemplo)\s*[: ,]", text):
         return []
     # perguntas nunca viram memória ("qual é o meu nome?")
-    if _QUESTION_START.match(text) or text.rstrip().endswith("?"):
+    if _QUESTION_START.match(text) or text.rstrip().endswith("?") or negated_preference(text):
         return []
     # pedido de apagar não é para gravar
     if _FORGET.search(text) and not _EXPLICIT_REMEMBER[0].search(text):
+        return []
+
+    correction = re.fullmatch(
+        r"(?:por favor,?\s+)?(?:corrija|troque|mude|altere|atualize)\s+(?:a\s+)?"
+        r"minha\s+prefer[eê]ncia(?:\s+salva)?(?:\s+de\s+(?:formato|resposta))?"
+        r"\s+para\s+([^.!?;\n]+)[.!]?", text, re.I,
+    )
+    if correction:
+        value = " ".join(correction.group(1).split())
+        if response_preference("Prefere: " + value):
+            return ["Prefere: " + value]
         return []
 
     facts: List[str] = []
@@ -878,7 +941,7 @@ def fact_supported_by_user(fact: str, user_text: str) -> bool:
         return False
     if len(text) > 2000 or text.count("```") >= 2 or text.startswith("Anexos para análise"):
         return False
-    if text.rstrip().endswith("?") or not _FIRST_PERSON_CLAIM.search(text):
+    if text.rstrip().endswith("?") or negated_preference(text) or not _FIRST_PERSON_CLAIM.search(text):
         return False
     if try_forget(text):
         return False
@@ -908,6 +971,8 @@ def try_forget(user_text: str) -> Optional[str]:
         return None
     m = _FORGET.search(text)
     if not m:
+        return None
+    if not re.fullmatch(r"(?:por favor,?\s+|gama,?\s+)*", text[:m.start()], re.I):
         return None
     target = re.sub(r"\s+", " ", m.group(1)).strip(" .!,;")
     # Verbos de apagar/remover são ambíguos fora do contexto da memória.

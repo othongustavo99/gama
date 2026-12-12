@@ -1,11 +1,11 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'local_account_scope.dart';
 import 'local_notification_service.dart';
 import '../utils/error_logger.dart';
 
 /// Preferências opcionais e recursos internos do chat.
-/// Mantém o formato de armazenamento já usado pelo app para não perder
-/// preferências existentes em atualizações.
+/// Memória e pesquisa têm escolhas independentes por conta neste aparelho.
 class PluginSettingsService {
   PluginSettingsService._();
   static final PluginSettingsService instance = PluginSettingsService._();
@@ -22,9 +22,24 @@ class PluginSettingsService {
   };
 
   static const _alwaysEnabled = {'attachments', 'vision', 'code_analyzer'};
+  static const _accountFeatures = {'memory', 'web_search'};
+
+  String _key(LocalAccountScope scope, String id) =>
+      '${prefsKey}_v2_${scope.key}_$id';
 
   Future<Map<String, bool>> load() async {
+    final scope = LocalAccountScope.current();
     final prefs = await SharedPreferences.getInstance();
+    final result = _deviceSettings(prefs);
+    for (final id in _accountFeatures) {
+      result[id] = prefs.getBool(_key(scope, id)) ?? result[id]!;
+    }
+    return result;
+  }
+
+  // A lista antiga não identifica o dono. Preserva a escolha inicial (em
+  // especial o opt-out) até cada conta fazer a sua própria alteração.
+  Map<String, bool> _deviceSettings(SharedPreferences prefs) {
     final stored = prefs.getStringList(prefsKey) ?? const <String>[];
     final result = Map<String, bool>.from(defaults);
     for (final entry in stored) {
@@ -45,9 +60,16 @@ class PluginSettingsService {
 
   Future<void> setEnabled(String id, bool enabled) async {
     if (!defaults.containsKey(id) || _alwaysEnabled.contains(id)) return;
-    final settings = await load();
-    settings[id] = enabled;
+    final scope = LocalAccountScope.current();
     final prefs = await SharedPreferences.getInstance();
+    if (_accountFeatures.contains(id)) {
+      if (!await prefs.setBool(_key(scope, id), enabled)) {
+        throw StateError('Falha ao persistir a preferência.');
+      }
+      return;
+    }
+    final settings = _deviceSettings(prefs);
+    settings[id] = enabled;
     final saved = await prefs.setStringList(prefsKey, [
       for (final entry in settings.entries)
         if (!_alwaysEnabled.contains(entry.key))

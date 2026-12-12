@@ -83,7 +83,7 @@ class GamaCore:
         """
         Returns: prepared, fact_saved, search_query, sources
         """
-        store = get_store(user_id)
+        store = get_store(user_id) if enable_memory else None
         fact_saved: Optional[str] = None
         search_query: Optional[str] = prefetched_query
         sources: List[Dict[str, str]] = list(prefetched_sources or [])
@@ -118,7 +118,7 @@ class GamaCore:
 
         # Extração determinística barata em TODOS os turnos; a chamada LLM
         # de consolidação periódica continua separada até a Memória v3.
-        if enable_memory and auto_memory and last_user:
+        if store is not None and auto_memory and last_user:
             try:
                 for extracted in try_extract_memories(last_user):
                     try:
@@ -148,7 +148,7 @@ class GamaCore:
 
         # Memória v2: bloco CORE estável no system prompt (bom para cache) e fatos
         # RELEVANTES à pergunta logo antes dela — sem duplicar o mesmo texto 2x.
-        if enable_memory:
+        if store is not None:
             try:
                 memory_block = store.core_block()
                 relevant_block, relevant_ids = store.relevant_block(last_user)
@@ -159,7 +159,11 @@ class GamaCore:
                 memory_block, relevant_block = "", ""
         else:
             # O toggle desliga leitura e escrita da memória neste turno.
-            memory_block, relevant_block = "", ""
+            memory_block = (
+                "A memória entre conversas está desativada. Use apenas o histórico deste chat. "
+                "Não prometa lembrar em outro chat nem afirme que gravou ou apagou uma memória."
+            )
+            relevant_block = ""
 
         mode = (chat_mode or "").strip().lower()
         oficina_mode = mode if mode.startswith("oficina_") else ""

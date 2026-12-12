@@ -29,7 +29,7 @@ from ..core.image_gen import (
 )
 from ..config import settings as app_settings
 from ..web_search import should_search, search_web, web_tools_enabled_for_turn
-from ..core.memory import get_store, try_forget
+from ..core.memory import get_store, response_preference, try_extract_memories, try_forget
 from ..core.memory_writer_v3 import consolidate_turn
 from ..core.agent import ToolsUnsupported, run_agent
 from ..core.chat_sources import add_sources
@@ -1254,9 +1254,14 @@ async def chat(
 
             # --- pedido para esquecer algo ---
             forgotten: list[str] = []
+            _target = try_forget(last_user) if memory_enabled and last_user else None
+            # Não delegar uma segunda exclusão ou uma paráfrase da preferência
+            # ao agente e ao extrator assíncrono após o tratamento local.
+            allow_model_memory = memory_enabled and not _target and not any(
+                response_preference(fact) for fact in try_extract_memories(last_user)
+            )
             try:
                 _uid_forget = user_id
-                _target = try_forget(last_user) if memory_enabled and last_user else None
                 if _target:
                     forgotten = [f["text"] for f in get_store(_uid_forget).forget(_target)]
                     if forgotten:
@@ -1282,7 +1287,7 @@ async def chat(
                     enable_web_search=web_search_enabled and not use_agent,
                     prefetched_query=search_query,
                     user_id=uid,
-                    auto_memory=memory_enabled,
+                    auto_memory=memory_enabled and not _target,
                     enable_memory=memory_enabled,
                     enable_code_analyzer=code_analyzer_enabled,
                     voice_mode=bool(getattr(request, "voice_mode", False)),
@@ -1357,8 +1362,14 @@ async def chat(
             if forgotten:
                 gama_messages.append({
                     "role": "system",
-                    "content": "O sistema APAGOU da memória: " + "; ".join(forgotten) +
-                               ". Confirme em uma frase curta e não use mais esses fatos.",
+                    "content": "O sistema apagou o fato solicitado da memória. "
+                               "Confirme brevemente, sem repetir o dado ou prometer apagar o histórico.",
+                })
+            elif _target:
+                gama_messages.append({
+                    "role": "system",
+                    "content": "Nenhuma exclusão foi confirmada. Não afirme que apagou algo. "
+                               "Peça para especificar o fato ou revisar a lista de memórias.",
                 })
 
             if fact_saved:
@@ -1884,7 +1895,7 @@ async def chat(
                         image_enabled=(bool(plugin_flags.get("image_gen", True)) and bool(getattr(app_settings, "IMAGE_GEN_ENABLED", True))),
                         video_enabled=(bool(plugin_flags.get("video_gen", True)) and bool(getattr(app_settings, "VIDEO_GEN_ENABLED", True))),
                         file_enabled=True,
-                        memory_enabled=memory_enabled,
+                        memory_enabled=allow_model_memory,
                         tool_handlers={
                             "generate_image": agent_media_or_file_tool,
                             "generate_video": agent_media_or_file_tool,
@@ -2214,7 +2225,7 @@ async def chat(
             # Memory v3: uma consolidação em segundo plano após cada turno.
             # Não bloqueia streaming nem chama o modelo quando memória foi desligada.
             user_turns = sum(1 for item in messages if item.get("role") == "user")
-            if memory_enabled and str(last_user or "").strip() and "".join(assistant_acc).strip():
+            if allow_model_memory and str(last_user or "").strip() and "".join(assistant_acc).strip():
                 _schedule_memory_after_turn(
                     user_id=user_id,
                     user_text=str(last_user),
