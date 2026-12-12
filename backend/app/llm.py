@@ -398,7 +398,9 @@ class LLMClient:
             return {
                 "text": str((data.get("message") or {}).get("content") or "").strip(),
                 "finish_reason": data.get("done_reason"),
-                "usage": {},
+                "usage": {key: data[field] for key, field in (
+                    ("prompt_tokens", "prompt_eval_count"), ("completion_tokens", "eval_count")
+                ) if field in data},
             }
         return {"text": "", "finish_reason": None, "usage": {}}
 
